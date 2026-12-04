@@ -180,7 +180,9 @@ class EpubArchive(file: File) : Closeable {
         var inSpine = false
         var capture: String? = null
         val manifest = HashMap<String, EpubItem>()
-        val spineRefs = ArrayList<String>()
+        // 0.4.41：保留 itemref 的 linear 属性——linear="no" 章节顺序翻页跳过，
+        // 但仍留在 spine 列表里，目录/链接跳转可显式进入。
+        val spineRefs = ArrayList<Pair<String, Boolean>>()
 
         while (moveTo(parser)) {
             when (parser.eventType) {
@@ -203,7 +205,10 @@ class EpubArchive(file: File) : Closeable {
                             )
                         }
                     }
-                    "itemref" -> if (inSpine) attr(parser, "idref")?.let { spineRefs.add(it) }
+                    "itemref" -> if (inSpine) attr(parser, "idref")?.let { idref ->
+                        val linear = attr(parser, "linear")?.equals("no", ignoreCase = true) != true
+                        spineRefs.add(idref to linear)
+                    }
                 }
                 XmlPullParser.TEXT -> {
                     val cap = capture
@@ -226,10 +231,12 @@ class EpubArchive(file: File) : Closeable {
             }
         }
 
-        val spine = spineRefs.mapNotNull { idref ->
+        val spine = spineRefs.mapNotNull { (idref, linear) ->
             manifest[idref]?.let { item ->
                 if (item.mediaType.contains("xhtml") || item.mediaType == "text/html") {
-                    EpubSpineItem(idref, item.href, ZipPaths.join(opfDir, ZipPaths.decode(item.href)))
+                    EpubSpineItem(
+                        idref, item.href, ZipPaths.join(opfDir, ZipPaths.decode(item.href)), linear
+                    )
                 } else null
             }
         }

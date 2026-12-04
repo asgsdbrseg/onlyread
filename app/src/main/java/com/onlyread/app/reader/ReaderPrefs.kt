@@ -72,7 +72,12 @@ object ReaderPrefs {
     fun fnFont(c: Context): Int = sp(c).getInt("fn_font", 20)
     fun setFnFont(c: Context, v: Int) = sp(c).edit().putInt("fn_font", v).apply()
 
-    // M2.2：自定义 TTF 字体（filesDir/fonts/custom.ttf）
+    // M2.2：自定义 TTF 字体（原文件直引，不复制）
     fun fontPath(c: Context): String = sp(c).getString("font_path", "") ?: ""
     fun setFontPath(c: Context, p: String) = sp(c).edit().putString("font_path", p).apply()
+
+    // 0.4.41：上次成功导入的文件夹路径——点击「导入」时文件浏览器默认进入此处
+    fun lastImportDir(c: Context): String = sp(c).getString("last_import_dir", "") ?: ""
+    fun setLastImportDir(c: Context, dir: String) =
+        sp(c).edit().putString("last_import_dir", dir).apply()
 }

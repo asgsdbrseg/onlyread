@@ -16,6 +16,7 @@ import android.widget.TextView
 import android.widget.Toast
 import com.onlyread.app.R
 import com.onlyread.app.data.BookImporter
+import com.onlyread.app.reader.ReaderPrefs
 import com.onlyread.app.util.Logx
 import java.io.File
 
@@ -35,7 +36,7 @@ class FileBrowserActivity : Activity() {
     private val PICK_EPUB = 4202 // EPUB 选择请求码
 
     @Suppress("DEPRECATION")
-    private var currentDir: File = Environment.getExternalStorageDirectory()
+    private var currentDir: File = File(Environment.getExternalStorageDirectory().absolutePath)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -54,9 +55,13 @@ class FileBrowserActivity : Activity() {
         findViewById<View>(R.id.btnPick).setOnClickListener { pickEpub() }
         adapter = FileAdapter()
         findViewById<ListView>(R.id.list).adapter = adapter
-        savedInstanceState?.getString("dir")?.let { d ->
-            val f = File(d)
-            if (f.isDirectory) currentDir = f
+        // 0.4.41：优先恢复旋转前的目录；否则进入上次成功导入的文件夹（若仍有效）
+        val restored = savedInstanceState?.getString("dir")
+        val lastDir = ReaderPrefs.lastImportDir(this)
+        val initial = restored?.takeIf { it.isNotEmpty() } ?: lastDir.takeIf { it.isNotEmpty() }
+        if (initial != null) {
+            val f = File(initial)
+            if (f.isDirectory && f.canRead()) currentDir = f
         }
         navigateTo(currentDir)
     }

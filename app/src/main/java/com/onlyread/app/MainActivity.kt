@@ -12,11 +12,14 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
+import android.text.Editable
+import android.text.TextWatcher
 import android.util.LruCache
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.BaseAdapter
+import android.widget.EditText
 import android.widget.GridView
 import android.widget.ImageView
 import android.widget.TextView
@@ -59,6 +62,12 @@ class MainActivity : Activity() {
         Thread(r, "onlyread-shelf-io").apply { isDaemon = true }
     }
     private val items = ArrayList<BookEntity>()
+
+    /** 0.4.42：后台全量列表；[items] 是应用搜索词后的可见子集。
+     *  分开保存使过滤可逆：清空搜索框即刻恢复全部，导入/删除后也只需重跑一次过滤。 */
+    private val allItems = ArrayList<BookEntity>()
+    private var query = ""
+    private lateinit var searchBox: EditText
     private lateinit var adapter: BookAdapter
     private lateinit var grid: GridView
     private lateinit var permCard: View
@@ -86,6 +95,17 @@ class MainActivity : Activity() {
         emptyText = findViewById(R.id.emptyText)
         findViewById<View>(R.id.permBtn).setOnClickListener { requestManagePermission() }
         findViewById<View>(R.id.importBtn).setOnClickListener { openBrowser() }
+
+        // 0.4.42：书名或作者任一包含输入词即命中（忽略大小写），输入即时过滤
+        searchBox = findViewById(R.id.searchBox)
+        searchBox.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                query = s?.toString().orEmpty()
+                applyFilter()
+            }
+            override fun afterTextChanged(s: Editable?) = Unit
+        })
 
         adapter = BookAdapter()
         grid = findViewById(R.id.grid)
@@ -147,12 +167,31 @@ class MainActivity : Activity() {
             val list = (application as App).db.getAll()
             ui.post {
                 if (isDestroyed) return@post
-                items.clear()
-                items.addAll(list)
-                adapter.notifyDataSetChanged()
-                emptyText.visibility = if (list.isEmpty()) View.VISIBLE else View.GONE
+                allItems.clear()
+                allItems.addAll(list)
+                applyFilter()
             }
         }
+    }
+
+    /** 0.4.42：按当前搜索词从 [allItems] 重建可见列表。
+     *  书名/作者任一匹配即可；忽略大小写，空词恢复全量。 */
+    private fun applyFilter() {
+        val q = query.trim()
+        items.clear()
+        if (q.isEmpty()) {
+            items.addAll(allItems)
+        } else {
+            allItems.filterTo(items) { b ->
+                b.title.contains(q, ignoreCase = true) ||
+                    (b.author?.contains(q, ignoreCase = true) == true)
+            }
+        }
+        adapter.notifyDataSetChanged()
+        emptyText.text = getString(
+            if (q.isEmpty()) R.string.shelf_empty else R.string.shelf_search_empty
+        )
+        emptyText.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
     }
 
     private fun requestManagePermission() {
@@ -257,12 +296,16 @@ class MainActivity : Activity() {
             .setPositiveButton(R.string.action_delete) { _, _ ->
                 onIo {
                     (application as App).db.deleteById(b.id)
+                    // 0.4.41：同步删除落盘封面（删除后成为孤儿，不再被任何记录引用）
+                    b.coverPath?.let { p ->
+                        runCatching { java.io.File(p).takeIf { it.isFile }?.delete() }
+                            .onFailure { Logx.w("MainActivity", "删除封面失败: $p", it) }
+                    }
                     // 删除后立即刷新书架（修复：此前要等 onResume 才消失）
                     ui.post {
                         if (isDestroyed) return@post
-                        items.remove(b)
-                        adapter.notifyDataSetChanged()
-                        emptyText.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
+                        allItems.removeAll { it.id == b.id }
+                        applyFilter() // 0.4.42：保持删除后的过滤视图一致
                     }
                 }
             }

@@ -17,6 +17,8 @@ import com.onlyread.app.util.Logx
  * v2（M1）：新增 progress（进度锚点，FR-04/FR-11）与 toc（目录缓存，FR-06）。
  * v4（0.4.22）：toc 增加 frag 列；此前 DB 版本号误设为 3，导致 onUpgrade 的
  * `oldVersion < 4` 分支永不触发，v3 老库查询 frag 会抛异常并被静默吞掉。
+ * v5（0.4.41）：移除 books 表三个死字段 font_px/line_h/font_family——排版参数
+ * 自 M2.2 起已全局化到 SharedPreferences（ReaderPrefs），saveTypography 无调用者。
  */
 data class BookEntity(
     val id: Long,
@@ -32,10 +34,7 @@ data class BookEntity(
     val spineCount: Int,
     val addedAt: Long,
     val lastReadAt: Long,
-    val fontId: Long? = null,
-    val fontPx: Int = 0,        // M2：每书字号（0=书内默认）
-    val lineH: Double = 0.0,    // M2：每书行距（0=书内默认）
-    val fontFamily: String = "" // M2：每书字族（''=书内样式 / serif / sans）
+    val fontId: Long? = null
 )
 
 data class TocRow(val ord: Int, val spineIndex: Int, val title: String, val level: Int, val frag: String = "")
@@ -48,14 +47,13 @@ data class ProgressRow(
     val percent: Double
 )
 
-class BooksDb(context: Context) : SQLiteOpenHelper(context, "onlyread.db", null, 4) {
+class BooksDb(context: Context) : SQLiteOpenHelper(context, "onlyread.db", null, 5) {
 
     companion object {
         private const val TAG = "BooksDb"
         /** 显式列清单：禁止 SELECT *，避免表结构演进后列序错位。 */
         private const val BOOK_SELECT = "id,path,size,mtime_ms,identity_hash,title,author," +
-            "language,publisher,cover_path,spine_count,added_at,last_read_at," +
-            "font_id,font_px,line_h,font_family"
+            "language,publisher,cover_path,spine_count,added_at,last_read_at,font_id"
         private const val TOC_SELECT = "ord,spine_index,title,level,frag"
         private const val PROGRESS_SELECT = "spine_index,page_index,total_pages,elem_ordinal,percent"
     }
@@ -68,8 +66,7 @@ class BooksDb(context: Context) : SQLiteOpenHelper(context, "onlyread.db", null,
                 size INTEGER, mtime_ms INTEGER, identity_hash TEXT,
                 title TEXT, author TEXT, language TEXT, publisher TEXT,
                 cover_path TEXT, spine_count INTEGER,
-                added_at INTEGER, last_read_at INTEGER, font_id INTEGER,
-                font_px INTEGER DEFAULT 0, line_h REAL DEFAULT 0, font_family TEXT DEFAULT ''
+                added_at INTEGER, last_read_at INTEGER, font_id INTEGER
             )"""
         )
         createV2Tables(db)
@@ -92,6 +89,36 @@ class BooksDb(context: Context) : SQLiteOpenHelper(context, "onlyread.db", null,
                 db.execSQL("ALTER TABLE toc ADD COLUMN frag TEXT DEFAULT ''")
             }
         }
+        if (oldVersion < 5) {
+            // 0.4.41：移除 books 三个死字段。SQLite 不支持 DROP COLUMN（旧版），
+            // 采用重建表：数据列原样搬运，仅丢弃 font_px/line_h/font_family。
+            dropDeadBookColumns(db)
+        }
+    }
+
+    /** 重建 books 表去掉 font_px/line_h/font_family（含 v1 老库无这些列的情况）。 */
+    private fun dropDeadBookColumns(db: SQLiteDatabase) {
+        if (!hasColumn(db, "books", "font_px") &&
+            !hasColumn(db, "books", "line_h") &&
+            !hasColumn(db, "books", "font_family")) return
+        db.execSQL("ALTER TABLE books RENAME TO books_old_v4")
+        db.execSQL(
+            """CREATE TABLE books(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                path TEXT NOT NULL UNIQUE,
+                size INTEGER, mtime_ms INTEGER, identity_hash TEXT,
+                title TEXT, author TEXT, language TEXT, publisher TEXT,
+                cover_path TEXT, spine_count INTEGER,
+                added_at INTEGER, last_read_at INTEGER, font_id INTEGER
+            )"""
+        )
+        db.execSQL(
+            """INSERT INTO books(id,path,size,mtime_ms,identity_hash,title,author,language,
+                publisher,cover_path,spine_count,added_at,last_read_at,font_id)
+                SELECT id,path,size,mtime_ms,identity_hash,title,author,language,
+                publisher,cover_path,spine_count,added_at,last_read_at,font_id FROM books_old_v4"""
+        )
+        db.execSQL("DROP TABLE books_old_v4")
     }
 
     /** PRAGMA 查询列是否存在，替代 try/catch 静默忽略 ALTER 失败。 */
@@ -293,12 +320,7 @@ class BooksDb(context: Context) : SQLiteOpenHelper(context, "onlyread.db", null,
         addedAt = c.getLong(c.getColumnIndexOrThrow("added_at")),
         lastReadAt = c.getLong(c.getColumnIndexOrThrow("last_read_at")),
         fontId = if (c.isNull(c.getColumnIndexOrThrow("font_id"))) null
-        else c.getLong(c.getColumnIndexOrThrow("font_id")),
-        fontPx = if (c.isNull(c.getColumnIndexOrThrow("font_px"))) 0
-        else c.getInt(c.getColumnIndexOrThrow("font_px")),
-        lineH = if (c.isNull(c.getColumnIndexOrThrow("line_h"))) 0.0
-        else c.getDouble(c.getColumnIndexOrThrow("line_h")),
-        fontFamily = c.getString(c.getColumnIndexOrThrow("font_family")) ?: ""
+        else c.getLong(c.getColumnIndexOrThrow("font_id"))
     )
 
     // ————— 导入去重（M3.10） —————
@@ -376,14 +398,16 @@ class BooksDb(context: Context) : SQLiteOpenHelper(context, "onlyread.db", null,
         }
     }
 
-    // ————— 每书排版参数（M2） —————
+    // ————— 封面孤儿清理 —————
 
-    fun saveTypography(bookId: Long, fontPx: Int, lineH: Double, fontFamily: String) {
-        val cv = ContentValues().apply {
-            put("font_px", fontPx)
-            put("line_h", lineH)
-            put("font_family", fontFamily)
+    /** 全部有效封面路径（供删除书籍后清理 files/covers 下的孤儿文件）。 */
+    fun allCoverPaths(): Set<String> {
+        val out = HashSet<String>()
+        readableDatabase.rawQuery(
+            "SELECT cover_path FROM books WHERE cover_path IS NOT NULL AND cover_path<>''", null
+        ).use { c ->
+            while (c.moveToNext()) c.getString(0)?.let { out.add(it) }
         }
-        writableDatabase.update("books", cv, "id=?", arrayOf(bookId.toString()))
+        return out
     }
 }

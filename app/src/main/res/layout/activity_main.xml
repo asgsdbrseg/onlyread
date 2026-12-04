@@ -14,18 +14,36 @@
         android:paddingEnd="12dp">
 
         <TextView
-            android:layout_width="0dp"
+            android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_weight="1"
             android:text="@string/shelf_title"
             android:textColor="@color/text_main"
             android:textSize="18sp"
             android:textStyle="bold" />
 
+        <!-- 0.4.42：导入左侧书名/作者过滤框，输入即时生效 -->
+        <EditText
+            android:id="@+id/searchBox"
+            android:layout_width="0dp"
+            android:layout_height="40dp"
+            android:layout_marginStart="12dp"
+            android:layout_weight="1"
+            android:background="?android:attr/editTextBackground"
+            android:hint="@string/shelf_search_hint"
+            android:imeOptions="actionSearch"
+            android:inputType="text"
+            android:maxLines="1"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
+            android:textColor="@color/text_main"
+            android:textColorHint="@color/text_sub"
+            android:textSize="14sp" />
+
         <Button
             android:id="@+id/importBtn"
             android:layout_width="wrap_content"
             android:layout_height="40dp"
+            android:layout_marginStart="8dp"
             android:paddingStart="16dp"
             android:paddingEnd="16dp"
             android:text="@string/menu_import"

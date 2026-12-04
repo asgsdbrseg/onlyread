@@ -229,6 +229,24 @@ class BookActivity : Activity() {
               var pg=Math.floor((x-__r.M)/__r.W);
               if(!(pg>=0))pg=0;if(pg>__r.total-1)pg=__r.total-1;
               return pg;}
+            // 0.4.41：跳转落地自校正。多列布局下 getClientRects()[0] 对跨列块
+            // 取最左碎片，标题/命中词落在列尾时算出的页码会比视觉所在页【提前 1-2 页】。
+            // 这里不依赖 rect 的精确碎片，而是直接验证：把 wrap 试移到推算页，
+            // 若目标元素整块落在视口右侧之外（跳早了）就前进一页，落在左侧之外
+            // （跳晚了）就后退一页，最多微调 3 页。原本准确时元素已在视口内，不动。
+            function __refinePage(el,pg){
+              if(!el||!(pg>=0)||!window.__wrapEl)return pg;
+              var saved=__r.page;
+              for(var k=0;k<3;k++){
+                __r.page=pg;__apply();
+                var r=null;try{r=el.getBoundingClientRect();}catch(e){}
+                if(!r||(r.width<=0&&r.height<=0))break;
+                var L=__r.M,R=__r.M+__r.colW;
+                if(r.left>=R){if(pg<__r.total-1){pg++;continue;}break;}
+                if(r.right<=L){if(pg>0){pg--;continue;}break;}
+                break;}
+              __r.page=saved;__apply();
+              return pg;}
             /** 按目录标题文本找首个匹配块：优先精确相等，跳过整章级大容器。 */
             function __findByText(t){var es=__els();
               var tt=String(t||'').replace(/\s+/g,'');if(!tt)return null;
@@ -250,26 +268,22 @@ class BookActivity : Activity() {
             // ⚠️ 修复：搜索跳转（frag/data-srch0）此前无重定位分支，字体就绪后版面变化
             // 导致落地页比正确页码【少两三页】；现补 frag 分支统一重算并纠正。
             function __reanchor(){if(!window.__initAnchor||window.__touched||!window.__initDone)return;
-              __meas();var a=window.__initAnchor;
+              __meas();var a=window.__initAnchor,target=-1,refEl=null;
               if(a.elem!==undefined&&a.elem!==null&&a.elem>=0){
-                var p2=__pageOfElem(a.elem);
-                if(p2>=0&&p2!==__r.page)__go(p2);}
+                refEl=__els()[a.elem];target=__pageOfElem(a.elem);}
               else if(a.frac!==undefined&&a.frac!==null){
-                var p3=Math.round(a.frac*(__r.total-1));
-                if(p3>=0&&p3!==__r.page)__go(p3);}
+                target=Math.round(a.frac*(__r.total-1));}
               else if(a.frag!==undefined&&a.frag!==null){
-                // 0.4.23：先按真实锚 id 命中（目录/交叉引用），避免被残留的
-                // data-srch0 拽回上一次搜索命中处；仅搜索专用锚(srch0)走属性回退。
-                // 0.4.24：搜索锚必须用命中词精确定位，否则跨列块会把重排后的
-                // 落地页再次拉回块起始列（「比命中页提前」的根本原因之一）。
-                // 0.4.27：__pageOfAnchor 兼容 name 锚 / 编码 frag / 空锚点，避免落章首
-                var p4=__pageOfAnchor(a.frag);
-                if(p4<0){var se=null;try{se=document.querySelector('[data-srch0]');}catch(e){}
-                  if(se)p4=__pageOfHit(se);}
-                if(p4>=0&&p4!==__r.page)__go(p4);}
+                // 0.4.23/27：先按真实锚 id/name 命中，仅搜索专用锚(srch0)回退 data-srch0
+                target=__pageOfAnchor(a.frag);refEl=__findAnchor(a.frag);
+                if(target<0){var se=null;try{se=document.querySelector('[data-srch0]');}catch(e){}
+                  if(se){refEl=se;target=__pageOfHit(se);}}}
               else if(a.text!==undefined&&a.text!==null){
-                var ft=window.__tocHit||__findByText(a.text);window.__tocHit=ft;
-                if(ft){var p5=__pageOfNode(ft);if(p5>=0&&p5!==__r.page)__go(p5);}}}
+                refEl=window.__tocHit||__findByText(a.text);window.__tocHit=refEl;
+                if(refEl)target=__pageOfNode(refEl);}
+              // 0.4.41：自校正——多标题章节/搜索命中跨列时 rect 换算可能提前 1-2 页
+              if(target>=0){if(refEl)target=__refinePage(refEl,target);
+                if(target!==__r.page)__go(target);}}
             window.__initReader=function(W,G,Mx,anchor,Vx,Bx){
               // 0.4.37：看门狗——若 __meas/锚点计算中途抛异常，1.2s 后强制回报，
               // 保证 Kotlin 侧 gotReport 一定能收到（与重试窗口配合，超时才降级）。
@@ -294,6 +308,15 @@ class BookActivity : Activity() {
                 var ft=__findByText(anchor.text);window.__tocHit=ft;
                 pg=__pageOfNode(ft);if(pg<0)pg=0;}
               else if(anchor&&anchor.page!==undefined){pg=(anchor.page<0)?__r.total-1:Math.min(anchor.page,__r.total-1);}
+              // 0.4.41：首次落点也自校正——refine 用视口可见性验证，避免跨列标题/命中词
+              // 因 getClientRects()[0] 取最左碎片而提前 1-2 页。仅对有明确 DOM 目标的锚生效。
+              try{
+                var refEl0=null;
+                if(anchor&&anchor.frag){refEl0=__findAnchor(anchor.frag)||document.querySelector('[data-srch0]');}
+                else if(anchor&&anchor.text){refEl0=window.__tocHit;}
+                else if(anchor&&anchor.elem!==undefined&&anchor.elem!==null&&anchor.elem>=0){refEl0=__els()[anchor.elem];}
+                if(refEl0)pg=__refinePage(refEl0,pg);
+              }catch(e){}
               __go(pg);
               window.__initDone=true;
               if(document.fonts&&document.fonts.ready){try{document.fonts.ready.then(function(){setTimeout(__reanchor,80);});}catch(e){}}
@@ -347,20 +370,22 @@ class BookActivity : Activity() {
                 // 0.4.27：统一走 __findAnchor，兼容 <a name="fn1"> 与编码 frag
                 var t=__findAnchor(h.slice(1));
                 if(!t)return false;
-                // 0.4.26：markChapterForReader 现在只给「标准注释容器」（<aside> /
-                // epub:type=footnote|note|endnote|rearnote）标 data-fnhide。带该属性即说明
-                // 目标是真注释 → 就地弹层，绝不解除隐藏翻页（解除会整章重排错位）。
-                // EPUB2 裸注释目标已从 0.4.26 起不再隐藏，不带此属性，故落到下面的
-                // 类型判定返回 false，由 __goFrag 按内容坐标直接翻页跳转。
+                // 0.4.42：markChapterForReader 只给显式 epub:type=footnote 系的容器标
+                // data-fnhide。带该属性即说明目标是真注释 → 就地弹层，绝不解除隐藏翻页。
+                // 裸 <aside>（无 epub:type）与 EPUB2 裸注释目标都不带此属性且保持可见，
+                // 不得因标签名被当成注释弹注；落到下面的类型判定返回 false，
+                // 由 __goFrag 按内容坐标直接翻页跳转。
                 var q=t;
                 while(q&&q.nodeType===1){
                   if(q.getAttribute&&q.getAttribute('data-fnhide')!==null)return true;
                   q=q.parentNode;}
-                var tv='',tg=t.tagName||'';
+                var tv='';
                 try{tv=t.getAttribute('epub:type')||'';}catch(e){}
                 if(!tv){try{tv=(t.getAttributeNS&&t.getAttributeNS('http://www.idpf.org/2007/ops','type'))||'';}catch(e){}}
                 tv=String(tv).toLowerCase();
-                return tv.indexOf('footnote')>=0||tv.indexOf('endnote')>=0||tg==='ASIDE';
+                if(tv.indexOf('noteref')>=0)return false;
+                return tv.indexOf('footnote')>=0||tv.indexOf('endnote')>=0||
+                       tv.indexOf('rearnote')>=0||/(^|\s)note(\s|$)/.test(tv);
               }
               var t=' '+String(v).toLowerCase().replace(/[^a-z0-9-]+/g,' ')+' ';
               return t.indexOf(' noteref ')>=0||t.indexOf(' doc-noteref ')>=0;
@@ -417,15 +442,16 @@ class BookActivity : Activity() {
               __resetScroll();
               var el=__findAnchor(id);
               if(!el)return false;
-              // 0.4.26：仍带 data-fnhide 的只可能是标准注释容器（其链接已由 __isNoteRef
-              // 拦成弹注，正常不会走到这里）；万一走到也绝不解除隐藏后翻页——解除会让
-              // 正文流变长、整章重新分页，叠加原生 fragment 滚动即造成分栏错位。
-              // EPUB2 裸注释目标不再隐藏，直接落到下面的 __pageOfHit 按内容坐标翻页跳转。
+              // 0.4.42：仍带 data-fnhide 的只可能是显式 epub:type=footnote 系容器（其链接
+              // 已由 __isNoteRef 拦成弹注，正常不会走到这里）；万一走到也绝不解除隐藏后翻页。
+              // EPUB2 裸注释目标与无 epub:type 的裸 <aside> 都已保持可见，
+              // 直接落到下面的 __pageOfHit 按内容坐标翻页跳转到注释条目。
               var a=el;
               while(a&&a.nodeType===1){
                 if(a.getAttribute&&a.getAttribute('data-fnhide')!==null)return false;
                 a=a.parentNode;}
               var pg=__pageOfAnchor(id);if(pg<0)return false;
+              pg=__refinePage(el,pg); // 0.4.41：视口可见性自校正，避免提前 1-2 页
               __go(pg,1);return true;
             };
             // 命中测试：优先注释标记/图片，未命中返回 none（由 Kotlin 决定翻页/呼出）
@@ -436,6 +462,11 @@ class BookActivity : Activity() {
                 var tag=el.tagName;
                 if(tag==='A'){
                   var href=el.getAttribute('href')||'';
+                  // 0.4.42：无 href 的 <a>（多看 duokan-footnote 常写成
+                  // <a class="duokan-footnote"><img .../></a>，仅作样式/占位）虽无动作，
+                  // 也必须消费此次点击：否则点在屏幕中间会落到 none → Kotlin 的 mid
+                  // 分支弹出目录。返回 noop 由 Java 侧直接忽略，既不翻页也不弹目录。
+                  if(!href)return 'noop';
                   // 非注释类链接：一律不弹注。
                   // 0.4.27：同文档 # 锚点（EPUB2 裸注释 / 普通交叉引用）就地翻页，
                   // 不再交 WebView 原生导航——后者可能触发 loadSpine 整章重载落回章首。
@@ -477,7 +508,9 @@ class BookActivity : Activity() {
                 if(el.tagName==='IMG'){
                   var src=el.getAttribute('src')||'';if(!src)return 'img-miss';
                   var abs=src;try{abs=new URL(src,document.baseURI).href;}catch(e){}
-                  try{ReaderBridge.onImage(String(abs));}catch(e){}
+                  // 0.4.42：alt 一并带到查看器显示（古籍插图常把图注写在 alt 里）
+                  var alt=el.getAttribute('alt')||'';
+                  try{ReaderBridge.onImage(String(abs),String(alt));}catch(e){}
                   return 'img';}
                 el=el.parentNode;}
               return 'none';
@@ -493,7 +526,16 @@ class BookActivity : Activity() {
               var a=e.target;while(a&&a.nodeType===1&&a.tagName!=='A')a=a.parentNode;
               if(!a||a.nodeType!==1)return;
               var href=a.getAttribute('href')||'';
-              if(!href||/^(https?:|mailto:|tel:)/i.test(href))return;
+              if(!href)return;
+              // 0.4.42：外部链接（网址/邮箱/电话）交给系统应用，弹「消除歧义对话框」。
+              // 必须就地转发并 preventDefault——shouldOverrideUrlLoading 对非书内地址
+              // 一律 return true，放任 WebView 原生导航会被静默吞掉。
+              if(/^(https?:|mailto:|tel:)/i.test(href)){
+                var ext=href;try{ext=new URL(href,document.baseURI).href;}catch(err){}
+                try{ReaderBridge.onExternalLink(String(ext));}catch(err){}
+                e.preventDefault();e.stopPropagation();
+                return;
+              }
               if(!__isNoteRef(a)){
                 if(href.charAt(0)==='#'){
                   // 0.4.27：只阻止 WebView 原生导航（防止整章重载落章首 / 原生滚动乱版）。
@@ -735,7 +777,15 @@ class BookActivity : Activity() {
                         return true
                     }
                 }
-                return true // M1：外链与未知地址一律不放行
+                // 0.4.42：外部链接（网址/邮箱/电话）转系统应用并弹消除歧义对话框。
+                // JS click 捕获通常已就地转发 onExternalLink 并 preventDefault；
+                // 此分支兜底新窗口 / JS 未注入等场景，避免链接被静默吞掉。
+                val scheme = u.scheme?.lowercase()
+                if (scheme == "http" || scheme == "https" || scheme == "mailto" || scheme == "tel") {
+                    openExternalUrl(u.toString())
+                    return true
+                }
+                return true // 其余未知地址仍不放行
             }
 
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
@@ -794,6 +844,7 @@ class BookActivity : Activity() {
             when (hit?.trim()?.removeSurrounding("'")?.removeSurrounding("\"") ?: "none") {
                 "fn", "img", "jump" -> Unit  // 弹层 / 同文档锚点翻页均已由 JS 就地完成
                 "link" -> Unit               // 跨文件链接：交给 WebView 原生导航跳章，不翻页
+                "noop" -> Unit               // 0.4.42：无 href 的 <a> 消费点击，中间区域也不弹目录
                 "fn-miss" -> Toast.makeText(this, R.string.footnote_empty, Toast.LENGTH_SHORT).show()
                 "img-miss" -> Toast.makeText(this, R.string.image_fail, Toast.LENGTH_SHORT).show()
                 else -> when (zone) {        // none：正文按翻页处理
@@ -817,6 +868,22 @@ class BookActivity : Activity() {
                 "img" -> runJs("window.__imgLongPressUntil=Date.now()+900")
                 "img-miss" -> Toast.makeText(this, R.string.image_fail, Toast.LENGTH_SHORT).show()
             }
+        }
+    }
+
+    /** 0.4.42：书外链接（http/https/mailto/tel）交给系统应用。
+     *  createChooser 强制弹出「消除歧义对话框」，不让 WebView 自行导航或被静默吞掉。 */
+    private fun openExternalUrl(raw: String) {
+        val url = raw.trim()
+        if (url.isEmpty()) return
+        try {
+            val view = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            val chooser = Intent.createChooser(view, getString(R.string.open_with))
+            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(chooser)
+        } catch (e: Exception) {
+            Logx.w(TAG, "外部链接打开失败: $url", e)
+            Toast.makeText(this, R.string.open_external_fail, Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -860,11 +927,18 @@ class BookActivity : Activity() {
             ui.post { openCrossRef(url) }
         }
 
-        /** M2：图片点击回报（URL 已解析为 reader.local 绝对地址） */
+        /** 0.4.42：书外链接回报（网址/邮箱/电话）→ 系统应用 + 消除歧义对话框 */
         @JavascriptInterface
-        fun onImage(url: String) {
+        fun onExternalLink(url: String) {
             if (destroyed) return
-            ui.post { showImage(url) }
+            ui.post { openExternalUrl(url) }
+        }
+
+        /** M2：图片点击回报（URL 已解析为 reader.local 绝对地址）；alt 一并带到查看器显示 */
+        @JavascriptInterface
+        fun onImage(url: String, alt: String) {
+            if (destroyed) return
+            ui.post { showImage(url, alt) }
         }
 
         /** M2.2：弹注内点击注释标记 → 就地刷新弹注为所引注释内容（复用跨文件提取链路） */
@@ -970,19 +1044,14 @@ class BookActivity : Activity() {
             }
         }
         // 目录与元数据收尾（后台）：内存列表经 ui.post 赋值（目录 UI 主线程读）
+        // 0.4.41：取消 toc 落库——现解析结果直接用内存；历史库残留缓存仅在本次
+        // 解析无目录时作一次性兜底读取，不再写回。
         val tocRows = bookObj.toc.mapIndexed { i, t ->
             TocRow(i, t.spineIndex, t.title, t.level, t.frag ?: "")
         }
         if (tocRows.isNotEmpty()) {
             ui.post { toc = tocRows }
-            onIo {
-                runCatching { db.replaceToc(bookId, tocRows) }
-                    .onFailure { Logx.w(TAG, "目录缓存写入失败", it) }
-                runCatching { db.touch(bookId, System.currentTimeMillis()) }
-                    .onFailure { Logx.w(TAG, "更新阅读时间失败", it) }
-            }
         } else {
-            // 本次解析无目录（罕见）：回退 DB 缓存；touch 仍延后
             val cached = try {
                 db.getToc(bookId)
             } catch (ex: Exception) {
@@ -990,10 +1059,10 @@ class BookActivity : Activity() {
                 emptyList()
             }
             ui.post { toc = cached }
-            onIo {
-                runCatching { db.touch(bookId, System.currentTimeMillis()) }
-                    .onFailure { Logx.w(TAG, "更新阅读时间失败", it) }
-            }
+        }
+        onIo {
+            runCatching { db.touch(bookId, System.currentTimeMillis()) }
+                .onFailure { Logx.w(TAG, "更新阅读时间失败", it) }
         }
     }
 
@@ -1206,8 +1275,14 @@ class BookActivity : Activity() {
         }
         if (curPage < curTotal - 1) {
             goTo(curPage + 1)
-        } else if (epub?.let { spineIndex < it.spine.size - 1 } == true) {
-            loadSpine(spineIndex + 1, Anchor.First)
+        } else {
+            // 0.4.41：顺序翻页跳过 linear="no" 章节（这类章节只从目录/链接显式进入）
+            val book = epub
+            if (book != null) {
+                var j = spineIndex + 1
+                while (j < book.spine.size && !book.spine[j].linear) j++
+                if (j < book.spine.size) loadSpine(j, Anchor.First)
+            }
         }
     }
 
@@ -1218,8 +1293,14 @@ class BookActivity : Activity() {
         }
         if (curPage > 0) {
             goTo(curPage - 1)
-        } else if (spineIndex > 0) {
-            loadSpine(spineIndex - 1, Anchor.Last)
+        } else {
+            // 0.4.41：对称地，向前翻页也跳过 linear="no" 章节
+            val book = epub
+            if (book != null) {
+                var j = spineIndex - 1
+                while (j >= 0 && !book.spine[j].linear) j--
+                if (j >= 0) loadSpine(j, Anchor.Last)
+            }
         }
     }
 
@@ -1823,11 +1904,21 @@ class BookActivity : Activity() {
                 val lastOpen = before.lastIndexOf("<aside", ignoreCase = true)
                 val lastClose = before.lastIndexOf("</aside", ignoreCase = true)
                 val inAside = lastOpen > lastClose
-                val asideId = if (inAside) idAttrRe.find(before.substring(lastOpen))?.groupValues[1] else null
+                // 0.4.42：裸 <aside>（无 epub:type）已保持可见，不得仅因 inAside 就判为
+                // 隐藏注释、把搜索命中改成弹注。只有外层 aside 显式声明 footnote 系
+                // epub:type（与 markChapterForReader 同口径）才算隐藏并弹注。
+                val asideOpen = if (inAside) {
+                    val end = html.indexOf('>', lastOpen)
+                    if (end > lastOpen) html.substring(lastOpen, end + 1) else ""
+                } else ""
+                val asideTypes = etypeAttrRe.find(asideOpen)?.groupValues[1]?.trim()?.lowercase()
+                    ?.split(Regex("\\s+")) ?: emptyList()
+                val asideHidden = inAside && asideTypes.any { it in fnTypes }
+                val asideId = if (inAside) idAttrRe.find(asideOpen)?.groupValues[1] else null
                 val types = etypeAttrRe.find(attrs)?.groupValues[1]?.trim()?.lowercase()
                     ?.split(Regex("\\s+")) ?: emptyList()
                 val ownId = idAttrRe.find(attrs)?.groupValues[1]
-                val hidden = types.any { it in fnTypes } || inAside
+                val hidden = types.any { it in fnTypes } || asideHidden
                 val targetId = ownId ?: asideId
                 return Pair(hidden, targetId)
             }
@@ -2316,7 +2407,8 @@ class BookActivity : Activity() {
             "if(el&&el.tagName==='IMG'){__lpFired=true;" +
             "var src=el.getAttribute('src')||'';if(!src)return;" +
             "var iu=src;try{iu=new URL(src,document.baseURI).href}catch(x){}" +
-            "try{ReaderBridge.onImage(String(iu))}catch(x){}}},500);},true);" +
+            "var alt=el.getAttribute('alt')||'';" +
+            "try{ReaderBridge.onImage(String(iu),String(alt))}catch(x){}}},500);},true);" +
             "document.addEventListener('touchmove',function(e){if(e.touches.length===1&&" +
             "(Math.abs(e.touches[0].clientX-__lpX)>12||Math.abs(e.touches[0].clientY-__lpY)>12))__lpClear();},true);" +
             "document.addEventListener('touchend',function(){__lpClear();},true);" +
@@ -2694,17 +2786,35 @@ class BookActivity : Activity() {
     /** M3：图片查看器（Reasily 式）——全屏黑底 WebView 直读原图：
      *  WebView 内部按瓦片解码渲染，超大扫描图不占整图内存、放大不糊；
      *  内建捏合缩放/双击放大/拖动平移，返回键关闭 */
-    private fun showImage(url: String) {
+    private fun showImage(url: String, alt: String = "") {
         val safeUrl = url.replace("\"", "%22")
-        val bg = pal().bg // M2.2：背景随主题（日间浅底/夜间深底），图片上下左右居中
+        val p = pal() // M2.2：背景随主题（日间浅底/夜间深底），图片上下左右居中
+        val bg = p.bg
+        // 0.4.42：古籍插图常把整段图注写在 alt 里（用户样本即如此），查看器须显示它。
+        // 先做 HTML 转义再嵌入，避免图注含 < & 时破坏文档；空 alt 不占位。
+        val note = alt.trim()
+        val hasNote = note.isNotEmpty()
+        val safeAlt = note.replace("&", "&amp;").replace("<", "&lt;")
+            .replace(">", "&gt;").replace("\"", "&quot;")
+        val imgMax = if (hasNote) "72vh" else "94vh"
+        val capCss = if (hasNote)
+            "#cap{max-width:92%;margin:14px auto 0;color:${p.text};font-size:16px;" +
+                "line-height:1.6;text-align:center;white-space:normal;word-break:break-word;}" +
+                "#cap:empty{display:none;}"
+        else ""
+        val capHtml = if (hasNote) "<div id=\"cap\">$safeAlt</div>" else ""
         val html = "<html><head><meta charset=\"utf-8\">" +
             // M3：明示缩放范围——无 minimum-scale 时部分机型捏合缩小被钳制
             "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1," +
             "minimum-scale=0.2,maximum-scale=8,user-scalable=yes\">" +
-            "<style>html,body{margin:0;padding:0;height:100%;background:$bg}" +
-            "body{display:flex;align-items:center;justify-content:center}" +
-            "img{max-width:100%;max-height:100%;width:auto;height:auto}" +
-            "</style></head><body><img src=\"$safeUrl\"></body></html>"
+            // 0.4.42：用 min-height 而非 height——长图注可把文档撑高并滚动；
+            // 旧 height:100% 会把溢出内容压成 0 高（与弹注浮层同一个坑）。
+            "<style>html,body{margin:0;padding:0;min-height:100%;background:$bg}" +
+            "body{display:flex;flex-direction:column;align-items:center;justify-content:center;" +
+            "min-height:100vh;box-sizing:border-box;padding:8px 0 20px;}" +
+            "img{max-width:100%;max-height:$imgMax;width:auto;height:auto;display:block;}" +
+            capCss +
+            "</style></head><body><img src=\"$safeUrl\">$capHtml</body></html>"
         val wv = NoMenuWebView(this)
         wv.settings.apply {
             javaScriptEnabled = false

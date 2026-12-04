@@ -51,6 +51,18 @@ class EpubArchiveTest {
         assertFalse("NAV 仍应被剔除", ids.contains("nav"))
     }
 
+    /** 0.4.41：linear="no" 仅打标记供顺序翻页跳过，条目本身保留在 spine 供目录/链接跳转。 */
+    @Test
+    fun parseBook_marksLinearNoForSkipping() {
+        val book = EpubArchive(buildEpub(OPF_LINEAR_NO_NONNAV)).use { it.parseBook() }!!
+        val chap1 = book.spine.first { it.idref == "chap1" }
+        val appendix = book.spine.first { it.idref == "appendix" }
+        assertTrue("普通章节 linear 应为 true", chap1.linear)
+        assertFalse("linear=no 章节应标记 linear=false（顺序翻页跳过）", appendix.linear)
+        // 条目仍在列表内 → 目录/链接可显式进入
+        assertEquals(2, book.spine.size)
+    }
+
     /** 0.4.25：EPUB2 NCX 父 navPoint 必须先于子 navPoint 输出（旧后序解析把父排到子后）。 */
     private fun buildEpubWithNcx(ncx: String): File {
         val f = File.createTempFile("onlyread-ncx-", ".epub")

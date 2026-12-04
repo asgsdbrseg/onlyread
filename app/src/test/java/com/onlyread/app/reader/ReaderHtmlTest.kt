@@ -101,16 +101,31 @@ class ReaderHtmlTest {
     }
 
     @Test
-    fun markChapter_stillHidesStandardFootnoteContainers() {
-        // 标准注释容器（aside / epub:type=footnote 系）仍隐藏并弹注，不受 0.4.26 影响
+    fun markChapter_hidesOnlyTypedFootnoteContainers() {
+        // 0.4.42：只有显式 epub:type=footnote 系的容器隐藏并弹注；裸 <aside> 保持可见
         val html = "<html><body><p>正文</p>" +
             "<aside id=\"fn2\"><p>注A</p></aside>" +
-            "<div epub:type=\"footnote\" id=\"fn3\">注B</div></body></html>"
+            "<div epub:type=\"footnote\" id=\"fn3\">注B</div>" +
+            "<aside epub:type=\"endnote\"><p>注C</p></aside></body></html>"
         val marked = ReaderHtml.markChapterForReader(html, "chap1.xhtml")
         assertEquals(
-            "aside 与 epub:type=footnote 容器应各带一个 data-fnhide",
+            "仅两个带 epub:type 的容器应带 data-fnhide",
             2, Regex("data-fnhide").findAll(marked).count()
         )
+        assertTrue("裸 aside 必须保持在版面中", marked.contains("<aside id=\"fn2\"><p>注A</p></aside>"))
+    }
+
+    @Test
+    fun markChapter_keepsBareAsideWithBackrefVisible() {
+        // 用户样本 Chapter8-6.xhtml：无 epub:type 的 <aside> 承载注释，
+        // 正文 <a href="#footnote1" id="note1"> 与注释内 <a href="#note1" id="footnote1"> 双向互指。
+        // 旧版无差别隐藏整块 → 点标记既不弹注也不跳转；新版须整块可见、id 保留。
+        val html = "<p>焦湖庙祝<sup><a href=\"#footnote1\" id=\"note1\">[1]</a></sup>有柏枕。</p>" +
+            "<aside><p><a href=\"#note1\" id=\"footnote1\">[1]</a>庙祝：庙中管香火的人。</p></aside>"
+        val marked = ReaderHtml.markChapterForReader(html, "Chapter8-6.xhtml")
+        assertFalse("裸 aside 不得被隐藏", marked.contains("data-fnhide"))
+        assertTrue("回指 id 必须保留以便就地跳转", marked.contains("id=\"footnote1\""))
+        assertTrue("注释文字必须在版面中", marked.contains("庙祝：庙中管香火的人。"))
     }
 
     @Test

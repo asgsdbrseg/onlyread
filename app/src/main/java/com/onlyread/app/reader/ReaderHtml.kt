@@ -58,7 +58,6 @@ object ReaderHtml {
     private val SCRIPT_STYLE_RE = Regex("(?is)<(script|style)[\\s\\S]*?</\\1>")
     private val ANY_TAG_RE = Regex("(?is)</?([a-zA-Z][a-zA-Z0-9]*)[^>]*>")
     private val WS_COLLAPSE_RE = Regex("[ \t\n\u000B\u000C\r\u00A0]+")
-    private val ASIDE_OPEN_RE = Regex("(?i)<aside([^>]*)>")
     private val ETYPE_TAG_RE = Regex("(?i)<([a-zA-Z][a-zA-Z0-9]*)((?:\\s[^>]*)?)>")
     private val ETYPE_ATTR_RE = Regex("(?i)\\sepub:type\\s*=\\s*[\"']([^\"']*)[\"']")
     private val WS_SPLIT_RE = Regex("\\s+")
@@ -157,28 +156,34 @@ object ReaderHtml {
      * 0.4.26：EPUB2 裸注释（标记 <a href="#fn1"> 无 noteref，目标 <p id="fn1"> 既非
      * <aside> 也无 epub:type="footnote"）不再隐藏。这类注释本就排在正文流里（多在章末），
      * 隐藏后只能弹注、且跳转时解除隐藏会整章重排错位；现保持可见，点击标记直接翻页跳转。
-     * 仅标准注释容器（<aside>、epub:type=footnote|note|endnote|rearnote）才隐藏并弹注。
+     *
+     * 0.4.42：<aside> 也不再无条件隐藏。古籍 EPUB 常用不带 epub:type 的裸 <aside>
+     * 承载注释/按语/附录，其本就排在正文流中；旧版无差别标 data-fnhide 会让整块
+     * 从版面消失，点 <a href="#footnoteN"> 标记既不弹注也不跳转（目标被 CSS 隐藏，
+     * __goFrag 又拒绝进入 data-fnhide 子树）。现仅当容器显式声明
+     * epub:type=footnote|note|endnote|rearnote 才隐藏并弹注；裸 <aside> 保持可见，
+     * 点击标记由 __goFrag 按内容坐标就地翻页跳转。
      * itemPath 参数保留以兼容既有调用点，当前不再参与判定。
      */
     fun markChapterForReader(html: String, itemPath: String): String {
-        val h = html.replace(ASIDE_OPEN_RE, "<aside data-fnhide$1>")
-        // epub:type 精确值匹配（按空格 split 判断）——防止 "noteref" 含 "note" 子串被误隐藏
+        // 0.4.42：不再 pre-pass 给所有 <aside> 加 data-fnhide。epub:type 精确值匹配
+        // （按空格 split 判断）——防止 "noteref" 含 "note" 子串被误隐藏。
         val fnTypes = hashSetOf("footnote", "note", "endnote", "rearnote")
         val sb2 = StringBuilder()
         var last2 = 0
-        for (m in ETYPE_TAG_RE.findAll(h)) {
+        for (m in ETYPE_TAG_RE.findAll(html)) {
             val attrs = m.groupValues[2]
             val em = ETYPE_ATTR_RE.find(attrs) ?: continue
             val types = em.groupValues[1].trim().lowercase().split(WS_SPLIT_RE)
-            if (types.none { it in fnTypes }) continue // noteref / other → 不隐藏
+            if (types.none { it in fnTypes }) continue // noteref / other / 裸 aside → 不隐藏
             if (attrs.contains("data-fnhide")) continue
-            sb2.append(h, last2, m.range.first)
+            sb2.append(html, last2, m.range.first)
             sb2.append('<').append(m.groupValues[1]).append(" data-fnhide").append(attrs).append('>')
             last2 = m.range.last + 1
         }
-        sb2.append(h.substring(last2))
+        sb2.append(html.substring(last2))
         // 0.4.26：不再按「内部 # 锚引用的 id」把块级目标标 data-fnhide。
-        // 只有上面的 <aside> / epub:type=footnote 系标准注释容器才隐藏并弹注。
+        // 只有上面 epub:type=footnote 系标准注释容器才隐藏并弹注。
         return sb2.toString()
     }
 

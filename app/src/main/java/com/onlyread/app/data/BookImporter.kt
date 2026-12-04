@@ -66,7 +66,22 @@ object BookImporter {
     /** 外部「打开方式」入口：严格解析后按绝对路径导入。 */
     fun importUri(context: Context, uri: Uri): Result = importFile(context, resolveFile(context, uri))
 
-    /** 绝对路径导入：路径归一 → 去重 → 解析元数据 → 登记 → 目录缓存 → 封面落盘。 */
+    /**
+     * 0.4.41：清理 files/covers 下的孤儿封面——不在 DB 有效路径白名单内的文件删除。
+     * 启动时调用一次，兜底历史遗留 / 异常中断产生的孤儿（正常删除路径已同步删）。
+     */
+    fun cleanupOrphanCovers(context: Context, validPaths: Set<String>) {
+        val covers = File(context.filesDir, "covers")
+        val files = covers.listFiles() ?: return
+        for (f in files) {
+            if (f.isFile && f.absolutePath !in validPaths) {
+                runCatching { f.delete() }
+                    .onFailure { Logx.w(TAG, "清理孤儿封面失败: ${f.name}", it) }
+            }
+        }
+    }
+
+    /** 绝对路径导入：路径归一 → 去重 → 解析元数据 → 登记 → 封面落盘。 */
     fun importFile(context: Context, file: File): Result {
         val db = (context.applicationContext as App).db
         // ⚠️ 路径归一化：外部「打开方式」经 file:///sdcard/... 或 provider 的 _data 列得到的路径，
@@ -80,6 +95,11 @@ object BookImporter {
         }
         val path = canonical.absolutePath
         val fallback = canonical.nameWithoutExtension
+
+        // 0.4.41：记录本次来源文件夹，供文件浏览器下次直接进入
+        canonical.parentFile?.absolutePath?.let { dir ->
+            if (dir.isNotEmpty()) com.onlyread.app.reader.ReaderPrefs.setLastImportDir(context, dir)
+        }
 
         fun existing(id: Long, title: String): Result {
             val t = db.getById(id)?.title ?: title
@@ -122,16 +142,8 @@ object BookImporter {
                 db.getIdByPath(path)?.let { return existing(it, entity.title) }
                 throw IllegalArgumentException("书籍登记失败：路径冲突")
             }
-            try {
-                db.replaceToc(
-                    id,
-                    book.toc.mapIndexed { i, t ->
-                        TocRow(i, t.spineIndex, t.title, t.level, t.frag ?: "")
-                    }
-                )
-            } catch (e: Exception) {
-                Logx.w(TAG, "目录缓存写入失败（不影响书籍登记）", e)
-            }
+            // 0.4.41：取消 toc 目录缓存落库——目录每次打开都从 EPUB 现解析，
+            // 缓存表仅在解析失败时兜底且价值极低，写入反而放大 DB（见 BookActivity 同步移除）。
             book.coverPath?.let { href ->
                 archive.entryBytes(href)?.let { bytes ->
                     val covers = File(context.filesDir, "covers").apply { mkdirs() }

@@ -17,7 +17,8 @@ data class EpubItem(
 data class EpubSpineItem(
     val idref: String,
     val href: String,   // OPF 中原始 href（已 URL 解码）
-    val path: String    // zip 内完整路径（字面量，可直接查 ZipFile）
+    val path: String,   // zip 内完整路径（字面量，可直接查 ZipFile）
+    val linear: Boolean = true // OPF itemref linear="no" → false：顺序翻页跳过，目录/链接跳转仍可进入
 )
 
 /** 目录条目（FR-06）：M1 支持_EPUB3 NAV 与 EPUB2 NCX */
