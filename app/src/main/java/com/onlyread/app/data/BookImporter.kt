@@ -81,8 +81,10 @@ object BookImporter {
         }
     }
 
-    /** 绝对路径导入：路径归一 → 去重 → 解析元数据 → 登记 → 封面落盘。 */
-    fun importFile(context: Context, file: File): Result {
+    /** 绝对路径导入：路径归一 → 去重 → 解析元数据 → 登记 → 封面落盘。
+     *  0.4.49：rememberDir 仅当「自建文件浏览器目录点击」导入时为 true——只有它记忆上次路径；
+     *  外部「打开方式」(importUri) 与「系统文件浏览器」(SAF pickEpub) 均用默认 false，不记忆。 */
+    fun importFile(context: Context, file: File, rememberDir: Boolean = false): Result {
         val db = (context.applicationContext as App).db
         // ⚠️ 路径归一化：外部「打开方式」经 file:///sdcard/... 或 provider 的 _data 列得到的路径，
         // 与应用内文件浏览器遍历出的 /storage/emulated/0/... 常常只是同一文件的不同写法。
@@ -96,9 +98,12 @@ object BookImporter {
         val path = canonical.absolutePath
         val fallback = canonical.nameWithoutExtension
 
-        // 0.4.41：记录本次来源文件夹，供文件浏览器下次直接进入
-        canonical.parentFile?.absolutePath?.let { dir ->
-            if (dir.isNotEmpty()) com.onlyread.app.reader.ReaderPrefs.setLastImportDir(context, dir)
+        // 0.4.49：记忆上次路径只对自建文件浏览器目录点击导入生效。
+        // 外部「打开方式」与 SAF「系统文件浏览器」导入不记忆，避免污染浏览器的起始目录。
+        if (rememberDir) {
+            canonical.parentFile?.absolutePath?.let { dir ->
+                if (dir.isNotEmpty()) com.onlyread.app.reader.ReaderPrefs.setLastImportDir(context, dir)
+            }
         }
 
         fun existing(id: Long, title: String): Result {

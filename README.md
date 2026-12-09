@@ -1,31 +1,33 @@
 # onlyread · Android EPUB 阅读器
 
+代码：hy4
+
 个人自用的 Android EPUB 阅读器，架构思路参考 Lithium / Reasily（仅借鉴设计，代码独立实现）。
 
 设计上有两条硬约束：**直引原文件**——EPUB 始终从原始路径读取，只登记绝对路径与内容指纹，不复制到应用私有目录；**零第三方依赖**——除 JVM 单测外只使用 Android 框架与 Kotlin 标准库，在任何网络环境下都能快速构建。
 
 ## 项目概况
 
-| 项 | 值 |
-| --- | --- |
-| 应用名 / 包名 | onlyread / `com.onlyread.app` |
-| 平台基线 | minSdk 31（Android 12）· targetSdk / compileSdk 35 |
-| 工具链 | Kotlin 2.0.21 · AGP 8.7.3 · Gradle 8.11.1 · JDK 17 |
-| 当前版本 | 0.4.42（versionCode 58） |
-| 分发方式 | 侧载 APK，不上架应用商店 |
-| 权限 | 「所有文件访问」（`MANAGE_EXTERNAL_STORAGE`），绝对路径直读 |
-| 界面语言 | 中文 |
+| 项        | 值                                                  |
+| -------- | -------------------------------------------------- |
+| 应用名 / 包名 | onlyread / `com.onlyread.app`                      |
+| 平台基线     | minSdk 31（Android 12）· targetSdk / compileSdk 35   |
+| 工具链      | Kotlin 2.0.21 · AGP 8.7.3 · Gradle 8.11.1 · JDK 17 |
+| 当前版本     | 0.5.0（versionCode 76，基于 0.4.54 代码线）          |
+| 分发方式     | 侧载 APK，不上架应用商店                                     |
+| 权限       | 「所有文件访问」（`MANAGE_EXTERNAL_STORAGE`），绝对路径直读         |
+| 界面语言     | 中文                                                 |
 
 ## 架构说明
 
-| 领域 | 实现 |
-| --- | --- |
-| 数据层 | 框架 `SQLiteOpenHelper`（`data/BooksDb.kt`），books / progress / toc 三表 |
-| UI | 框架 `Activity` + `GridView` / `ListView`，菜单浮层挂在 decorView 上 |
-| 线程模型 | 固定线程池 + `Handler(Looper.getMainLooper())`，销毁时可取消 |
-| EPUB 解析 | `ZipFile` + `XmlPullParser`，无 Jsoup 等三方库 |
-| 阅读内核 | WebView + 虚拟资源通道（`shouldInterceptRequest` 直读 zip 条目回流，不落盘解包） |
-| 资源传输 | 图片 / 字体流式交给 WebView，小文本资源走带上限的 LRU 字节缓存 |
+| 领域      | 实现                                                                 |
+| ------- | ------------------------------------------------------------------ |
+| 数据层     | 框架 `SQLiteOpenHelper`（`data/BooksDb.kt`），books / progress / toc 三表 |
+| UI      | 框架 `Activity` + `GridView` / `ListView`，菜单浮层挂在 decorView 上         |
+| 线程模型    | 固定线程池 + `Handler(Looper.getMainLooper())`，销毁时可取消                   |
+| EPUB 解析 | `ZipFile` + `XmlPullParser`，无 Jsoup 等三方库                           |
+| 阅读内核    | WebView + 虚拟资源通道（`shouldInterceptRequest` 直读 zip 条目回流，不落盘解包）       |
+| 资源传输    | 图片 / 字体流式交给 WebView，小文本资源走带上限的 LRU 字节缓存                            |
 
 - **严格直引、绝不复制**：只接受能解析出真实路径且可读的本地文件；`Android/data` 等分区存储目录、第三方 content provider、云盘等解析不到时明确提示改用本机文件，不会静默复制到私有目录。
 - **生命周期安全**：Activity 销毁时停加载、摘 JS 桥、清回调、关线程池与归档；后台任务统一检查销毁标志，异常一律留日志，不静默吞掉。
@@ -61,6 +63,9 @@
 
 ### 注释、链接与图片
 
+|   |   |   |   |
+| - | - | - | - |
+
 - **标准注释容器**（`<aside>` / `epub:type=footnote|note|endnote|rearnote`）不进排版流，点击 `noteref` 系列标记就地弹注展示；跨文件引用会从目标文件提取内容后弹注，弹注内还能继续点下一层注释标记。
 - **EPUB2 裸注释**（无 `noteref`、目标也不是注释容器）保持书籍原有排版、不隐藏，点击标记直接翻到注释所在页。
 - 同文档 `#` 链接在 JS 捕获阶段拦截，按内容坐标换算页码翻页，不依赖 WebView 原生 fragment 滚动（分栏 + transform 下原生滚动会把版面滚乱）。
@@ -87,6 +92,8 @@
 - **可调项**：字号（14–30px，默认 22）、行距（1.2–2.25，默认 1.5）、上下左右页边距独立设置、注释字号；设置先存草稿，点「完成」才统一重排生效。排版参数按书保存。
 - **字族**：书内默认 / 衬线 / 黑体 / 自定义 TTF-OTF 字体。三种覆盖模式走完全相同的机制——前置字体栈 → 书内 CSS 字体链 → 系统中文字体 → 链尾通用族（衬线用 `serif`，其余用 `sans-serif`），通用族只在链尾出现，不截断书内回退链。
 - **缺字回退**：自定义字体不含某字时按字符回退到书内 CSS 声明的专用字体，不显示豆腐块；外部样式表里的字体名在后台线程提取并安全过滤。
+- **数学公式**：内置 MathJax（SVG 输出，字体内联，随 APK 打包、离线可用）渲染 MathML，矩阵方括号、分段函数大括号、公式编号、行内公式完整呈现，效果与 Reasily 一致；仅当章节含 `<math>` 时才加载引擎。排版完成后自动重测分页，不改变阅读位置。
+- **竖排分页**：`writing-mode: vertical-rl` 章节按整列对齐翻页（步长为列宽整数倍），不出现半行；竖排弹注固定 50vh、内容从右到左换行、超宽向右拖动。
 - 正文长网址等连续无空格串自动断行，不溢出列宽、不与下一页文字重叠。
 
 ### 主题与界面

@@ -136,6 +136,29 @@ class ReaderHtmlTest {
         assertFalse("noteref 引用标记不得被隐藏", marked.contains("data-fnhide"))
     }
 
+    // ————— 3b. head 注入（0.4.43 闪退回归）—————
+
+    @Test
+    fun injectHead_treatsDollarAndBackslashInJsAsLiteral() {
+        // 0.4.42 的 INIT_JS 新增 /(^|\s)note(\s|$)/，其中的 `$` 被旧实现
+        // Regex.replaceFirst(regex, String) 当成正则组引用，抛 Illegal group reference，
+        // 表现为「导入后打开书籍必崩」。lambda 重载必须逐字节原样写入。
+        val js = "var re=/(^|\\s)note(\\s|\$)/; var s='\$1';"
+        val headCss = "<style>p{color:red}</style><script>$js</script>"
+        val html = "<html><head><title>书</title></head><body>正文</body></html>"
+        val out = ReaderHtml.injectHead(html, headCss)
+        assertTrue("含 \$ 的 JS 必须原样保留", out.contains(js))
+        assertTrue("注入位置必须在 </head> 之前", out.indexOf(headCss) < out.indexOf("</head>"))
+        assertTrue("正文不得丢失", out.contains("<body>正文</body>"))
+    }
+
+    @Test
+    fun injectHead_prependsWhenNoHeadTag() {
+        val out = ReaderHtml.injectHead("<html><body>正文</body></html>", "<style>x</style>")
+        assertTrue("无 head 时应前置注入", out.startsWith("<style>x</style>"))
+        assertTrue(out.contains("<body>正文</body>"))
+    }
+
     // ————— 4. 页码换算公式（与 JS 同公式）—————
 
     @Test
@@ -159,6 +182,62 @@ class ReaderHtmlTest {
     @Test
     fun pageFromContentLeft_guardsZeroWidth() {
         assertEquals(0, ReaderHtml.pageFromContentLeft(100.0, 0.0, 16.0))
+    }
+
+    @Test
+    fun pageFromContentLeftVertical_floorFormula() {
+        // 0.4.46 竖排：步长=净宽 colW=W-2M=368（不再是全宽 W）。
+        // 第一列贴右缘(W-M) → 第 0 页；列向左延伸(contentLeft 变负) → 页码递增
+        val M = 16.0
+        val W = 400.0
+        val colW = W - 2 * M // 368
+        assertEquals(0, ReaderHtml.pageFromContentLeftVertical(W - M, W, M))       // 第一列贴右 → 第 0 页
+        assertEquals(0, ReaderHtml.pageFromContentLeftVertical(W - M - 50, W, M))  // 第 0 页中部
+        assertEquals(1, ReaderHtml.pageFromContentLeftVertical(-M, W, M))          // 跨一列 → 第 1 页
+        assertEquals(1, ReaderHtml.pageFromContentLeftVertical(-M - 100, W, M))    // 第 1 页中部
+        assertEquals(2, ReaderHtml.pageFromContentLeftVertical(-M - W, W, M))      // 第 2 页
+        assertEquals(3, ReaderHtml.pageFromContentLeftVertical(-M - 2 * W, W, M))  // 第 3 页
+        // 关键回归：净宽步长下，恰好跨过一页净宽即进入下一页。
+        // x=(W-M)-colW=M → 第 1 页；旧公式(除数 W=400)会把 368/400 算成第 0 页（边距不生效的根源）。
+        assertEquals(1, ReaderHtml.pageFromContentLeftVertical(W - M - colW, W, M))
+        assertEquals(2, ReaderHtml.pageFromContentLeftVertical(W - M - 2 * colW, W, M))
+    }
+
+    @Test
+    fun hasMath_detectsMathML() {
+        assertTrue(ReaderHtml.hasMath("<p>前</p><math xmlns=\"http://www.w3.org/1998/Math/MathML\"><mi>x</mi></math>"))
+        assertTrue(ReaderHtml.hasMath("<m:math><m:mi>x</m:mi></m:math>"))
+        assertTrue(ReaderHtml.hasMath("<MATH display=\"block\"></MATH>"))
+        assertFalse(ReaderHtml.hasMath("<p>普通文本，没有公式</p>"))
+        assertFalse(ReaderHtml.hasMath("<p>数学 math 字样但无标签</p>"))
+    }
+
+    @Test
+    fun pageFromContentLeftVertical_integerColumnStep() {
+        // 0.4.47 竖排"半行"修复：步长=N×列宽(line-height) 而非净宽，切点恒在列边界。
+        // W=400,M=16,LH=35.2 → N=floor(368/35.2)=10, step=352, 首列右缘=384。
+        val M = 16.0
+        val W = 400.0
+        val LH = 35.2
+        val step = 10 * LH // 352
+        val right = W - M  // 384 首列右缘
+        assertEquals(0, ReaderHtml.pageFromContentLeftVertical(right, W, M, step))
+        assertEquals(0, ReaderHtml.pageFromContentLeftVertical(right - step + 1, W, M, step)) // 页0末列仍在页0
+        assertEquals(1, ReaderHtml.pageFromContentLeftVertical(right - step, W, M, step))     // 恰好跨一页
+        assertEquals(1, ReaderHtml.pageFromContentLeftVertical(right - 2 * step + 1, W, M, step))
+        assertEquals(2, ReaderHtml.pageFromContentLeftVertical(right - 2 * step, W, M, step))
+        assertEquals(3, ReaderHtml.pageFromContentLeftVertical(right - 3 * step, W, M, step))
+    }
+
+    @Test
+    fun pageFromContentLeftVertical_clampsAndGuards() {
+        val M = 16.0
+        val W = 400.0
+        // 列在最右之外（contentLeft > W-M）不应出现负页码
+        assertEquals(0, ReaderHtml.pageFromContentLeftVertical(W - M + 30, W, M))
+        assertEquals(0, ReaderHtml.pageFromContentLeftVertical(W + 100, W, M))
+        // 零宽保护
+        assertEquals(0, ReaderHtml.pageFromContentLeftVertical(100.0, 0.0, M))
     }
 
     // ————— 5. 块扫描迭代序一致性（搜索 elemIndex 映射）—————
@@ -442,8 +521,33 @@ class ReaderHtmlTest {
                 .replace(p.first, "BG").replace(p.second, "TEXT").replace(p.third, "LINK")
         }
         assertEquals("三个主题的颜色规则骨架必须完全一致（夜间不得特殊覆盖）", 1, bases.distinct().size)
-        assertTrue(bases[0].contains("html,body{background:BG !important;color:TEXT !important;}"))
+        assertTrue(bases[0].contains("html{background-color:BG !important;color:TEXT !important;}"))
+        assertTrue(bases[0].contains("body{color:TEXT !important;}"))
         assertTrue(bases[0].contains("body a{color:LINK;}"))
+    }
+
+    @Test
+    fun themeCss_usesBackgroundColorSoBookBackgroundImageSurvives() {
+        // 0.4.50：background 简写会把 background-image 重置为 none，屏蔽书内背景图；
+        // 必须用 background-color，只设颜色不动图片。
+        val css = ReaderHtml.themeCss("#ffffff", "#222222", "#1a73e8", false)
+        assertTrue("必须用 background-color 而非 background 简写",
+            css.contains("background-color:#ffffff !important"))
+        assertFalse("不得出现会重置 background-image 的 background 简写",
+            Regex("html,body\\{background:#").containsMatchIn(css))
+    }
+
+    @Test
+    fun themeCss_bodyStaysTransparentSoHtmlBackgroundImageShows() {
+        // 0.4.51：body 若设不透明 background-color 会铺满画布盖住 html 的背景图。
+        // 主题底色只设 html（回退），body 只设文字色、不设背景色，让书内背景图透出。
+        val css = ReaderHtml.themeCss("#ffffff", "#222222", "#1a73e8", false)
+        assertTrue("底色只在 html 上",
+            css.contains("html{background-color:#ffffff !important"))
+        assertFalse("body 不得设不透明底色（会盖住 html 背景图）",
+            Regex("body\\{[^}]*background(-color)?:").containsMatchIn(css))
+        assertTrue("body 仅继承文字色",
+            css.contains("body{color:#222222 !important;}"))
     }
 
     @Test
@@ -477,5 +581,140 @@ class ReaderHtmlTest {
             total += ReaderHtml.plainRanges(text, "曹門").size
         }
         assertEquals("两个单元格共三处命中都不应漏掉", 3, total)
+    }
+
+    // ————— 6. 竖排检测（0.4.45：弹注横排/竖排分支）—————
+
+    @Test
+    fun isVerticalWriting_detectsInlineStyleBlock() {
+        val html = "<html><head><style>body{writing-mode: vertical-rl;}</style></head><body>竖排</body></html>"
+        assertTrue(ReaderHtml.isVerticalWriting(html))
+    }
+
+    @Test
+    fun isVerticalWriting_detectsStyleAttributeAndOldNames() {
+        assertTrue(ReaderHtml.isVerticalWriting("<p style=\"writing-mode:vertical-lr\">甲</p>"))
+        assertTrue(ReaderHtml.isVerticalWriting("<style>body{writing-mode:tb-rl}</style>"))
+    }
+
+    @Test
+    fun isVerticalWriting_detectsExternalCssAndRejectsHorizontal() {
+        assertTrue(ReaderHtml.isVerticalWriting("<body>甲</body>", listOf("p{writing-mode: vertical-rl !important}")))
+        assertFalse(ReaderHtml.isVerticalWriting("<style>body{writing-mode:horizontal-tb}</style><body>甲</body>"))
+        assertFalse(ReaderHtml.isVerticalWriting("<body style=\"font-size:22px\">甲</body>"))
+    }
+
+    // ————— 7. 竖排重构（0.4.53，Hoshi-Reader 式 CSS 多列 + scrollTop 翻页）—————
+
+    @Test
+    fun verticalRefactor_usesHoshiScrollPaging() {
+        // 竖排改由浏览器多列引擎精确切列：writing-mode:vertical-rl + column-width=页高 PS，
+        // #__wrap 自身为滚动容器，翻页=scrollTop=page*PS。列边界落在 PS 整数倍，天然无半列。
+        assertTrue("竖排须设 writing-mode:vertical-rl",
+            BookActivity.VERTICAL_SCROLL_ACTIVE.contains("writing-mode','vertical-rl"))
+        assertTrue("列宽须=页高 PS（浏览器精确切列，不靠行高众数猜列宽）",
+            BookActivity.VERTICAL_SCROLL_COLUMN.contains("column-width',pS"))
+        assertTrue("翻页须用 scrollTop=page*PS",
+            BookActivity.VERTICAL_SCROLL_PAGING == "__r.page*__r.pS")
+    }
+
+    // ————— 8. 竖排边距/进度修复（0.4.54）—————
+
+    @Test
+    fun verticalMargin_usesNetWidth() {
+        // 竖排左边距失效根因：wrap 全宽 w + 左右 margin 总宽超出视口，vertical-rl
+        // 的 block 轴从右向左使溢出撑到左侧，左侧文字贴边。修复用净宽=视口-左右边距。
+        assertTrue("wrap 须用净宽 w-mL-mR",
+            BookActivity.VERTICAL_NET_WIDTH.contains("w-mL-mR"))
+    }
+
+    @Test
+    fun verticalProgress_usesPageAnchor() {
+        // 竖排多列下元素 rect.top 无法映射页码（同列带多元素 top 相同），元素锚点恒为 0，
+        // 导致进度恢复永远回退到章节开头。修复：__anchorOrd 竖排返回 -1，
+        // Kotlin 侧自动走 Anchor.Page/Frac 页码定位；横向不受影响。
+        assertTrue("竖排 __anchorOrd 须返回 -1 走页码定位",
+            BookActivity.VERTICAL_ANCHOR_INVALID.contains("竖排改用纯页码定位"))
+    }
+
+    // ————— 9. 封面 SVG 单击触发翻页/目录（0.4.56）—————
+
+    @Test
+    fun coverSvgTap_notInInteractiveRegex() {
+        // 封面/插图是 <svg><image/></svg>，点击命中链含 SVG。旧版 __isInteractive 把 SVG
+        // 一刀切判为交互元素 → __hitTest 返回 noop → Kotlin 消费点击，单机不翻页不弹目录。
+        // 修复：交互标签正则须剔除 SVG，使单击落到 none 分支（左右翻页/中间目录）。
+        val re = BookActivity.SVG_TAP_WHITELIST_REGEX
+        assertFalse("交互标签正则不得再含 SVG（否则封面点击被消费）",
+            Regex("(^|\\|)SVG(\\||$)").containsMatchIn(re))
+        assertTrue("表单/媒体等其余交互元素仍须保留",
+            re.contains("SELECT") && re.contains("AUDIO") && re.contains("CANVAS"))
+        // 公式 SVG 外层 mjx-container 仍在集合内 → 单击公式仍不翻页（行为不变）。
+        assertTrue("mjx-container 须保留，确保公式单击不误翻页",
+            re.contains("MJX-CONTAINER"))
+    }
+
+    // ————— 10. 竖排弹注超宽右滑修复（0.4.57）—————
+
+    @Test
+    fun verticalFnSwipe_usesOffsetWidth() {
+        // 竖排列从右到左堆，width:100% 时内容向左溢出；部分 Android WebView 对
+        // vertical-rl 元素的 scrollWidth 只返回容器宽（不计左溢出），旧 clamp 用
+        // scrollWidth 算得 max=0，注释超宽后完全无法向右滑。
+        // 修复：CSS 改 right:0 + width:max-content（元素宽=内容真实宽），滑动范围用 offsetWidth。
+        assertTrue("#__fnv 须 right:0 + width:max-content（自身宽度=内容真实宽、首列贴右）",
+            BookActivity.VERTICAL_FN_SWIPE_CSS.contains("right:0") &&
+            BookActivity.VERTICAL_FN_SWIPE_CSS.contains("width:max-content"))
+        assertTrue("滑动范围须用 offsetWidth-host.clientWidth（不用 scrollWidth）",
+            BookActivity.VERTICAL_FN_SWIPE_RANGE.contains("offsetWidth-host.clientWidth"))
+        assertFalse("不得再用 scrollWidth 算范围",
+            BookActivity.VERTICAL_FN_SWIPE_RANGE.contains("scrollWidth"))
+    }
+
+    @Test
+    fun verticalFnSwipe_bindsAfterDomReady() {
+        // 真正根因（0.4.58）：横滑脚本拼在 <head> 的 popupCss 内，同步执行时 <body> 的
+        // #__fnhost/#__fnv 尚未解析，getElementById 返回 null → if(!host||!v)return 直接退出，
+        // touch handler 从未绑定，横滑始终失效。0.4.57 的 offsetWidth 改动没触及这一层。
+        // 修复：用 DOMContentLoaded 包住初始化，待 body 就绪后再取元素绑定。
+        assertTrue("横滑初始化须在 DOMContentLoaded 后执行（否则 head 阶段取不到 #__fnhost）",
+            BookActivity.VERTICAL_FN_SWIPE_DOM_READY.contains("DOMContentLoaded"))
+    }
+
+    @Test
+    fun footnoteScript_noSyntaxErrorFromLongPressTail() {
+        // 致命根因（0.4.59）：弹注 <script> 里 longpress 看图块原 catch(x){}}}}} 多一个 }，
+        // 整段脚本抛 SyntaxError: missing ) after argument list → 全部 JS（横滑/长按/跳转）
+        // 从未执行。这解释了为何 0.4.57(offsetWidth)、0.4.58(DOMContentLoaded) 都无效——
+        // 脚本根本没运行。正确为 4 个 }：catch body + if(tsvg) + else-if + setTimeout cb。
+        val tail = BookActivity.FN_SCRIPT_LONGPRESS_TAIL
+        assertTrue("longpress 尾部须以 catch(x){}}}} 收尾（4 个 }，不多不少）",
+            tail.startsWith("catch(x){}}}},500);"))
+        // 精确计数：从 catch(x) 到 ,500) 之间的 } 必须正好 4 个
+        val between = tail.substringAfter("catch(x)").substringBefore(",500)")
+        assertEquals("catch body + if(tsvg) + else-if + setTimeout cb = 4 个 }", 4, between.count { it == '}' })
+        assertTrue("setTimeout 须以 ,500) 收尾", tail.contains(",500);"))
+        assertTrue("addEventListener 须以 },true) 收尾", tail.contains("},true);"))
+    }
+
+    // ————— 11. 0.5.0：选区菜单下移 + 图片宽度上限 —————
+
+    @Test
+    fun selectionMenu_mainShiftsDown_fnpUnchanged() {
+        // 阅读主界面选区菜单无论落在选区上方还是下方都整体下移 20dp；弹注弹窗菜单不变。
+        assertEquals("主界面选区菜单下移量须为 20dp", 20, BookActivity.SEL_MENU_OFFSET_DP)
+    }
+
+    @Test
+    fun selectionMenu_belowSelection_extraShift() {
+        // 菜单位于选区下方时，在 20dp 基础上再下移 10dp；上方与弹注弹窗不叠加。
+        assertEquals("菜单位于选区下方时须额外下移 10dp", 10, BookActivity.SEL_MENU_BELOW_EXTRA_DP)
+    }
+
+    @Test
+    fun imageMaxWidth_is100vw() {
+        // 正文与弹注图片/SVG 宽度上限由 95vw 改为 100vw。
+        assertTrue("图片宽度上限须为 100vw（非 95vw）",
+            BookActivity.IMG_MAX_WIDTH_CSS == "max-width:100vw")
     }
 }

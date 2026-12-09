@@ -27,7 +27,13 @@ object ReaderHtml {
      */
     fun themeCss(bg: String, text: String, link: String, night: Boolean): String =
         "<style id=\"__theme\">" +
-            "html,body{background:$bg !important;color:$text !important;}" +
+            // 0.4.51：背景图仍不显示的根因——0.4.50 虽改用 background-color 保留了 book 的
+            // background-image，但同句又给 body 设了不透明 background-color，body 的背景
+            // 铺满画布、盖住 html 的背景图（CSS 规范：body 背景会传播到画布并覆盖 html）。
+            // 修复：主题底色只设在 html（作回退），body 保持透明，让书内 html/body 的
+            // background-image 正常透出；文字色与链接色照旧。
+            "html{background-color:$bg !important;color:$text !important;}" +
+            "body{color:$text !important;}" +
             "body a{color:$link;}" +
             (if (night) "mark.__srch{background:#6b5900 !important;color:#fff !important;}"
             else "mark.__srch{background:#ffd54f !important;color:#111 !important;}") +
@@ -188,6 +194,25 @@ object ReaderHtml {
     }
 
     /**
+     * 0.4.43：把 [headCss] 原样注入 `</head>` 之前；无 head 标签则前置到文档开头。
+     *
+     * ⚠️ 必须用 **lambda 替换重载**：`Regex.replaceFirst(regex, String)` 会把替换串里的
+     * `$` / `\` 当正则组引用与转义解析。阅读器注入的 headCss 内含整段 INIT_JS，
+     * 只要 JS 中出现一个 `$`（如 `/(^|\s)note(\s|$)/`、JS 模板字符串），就会抛
+     * `IllegalArgumentException: Illegal group reference`，表现为「导入后打开书籍闪退」。
+     * lambda 重载不解析替换串，任何字符都按字面量写入。
+     */
+    fun injectHead(html: String, headCss: String): String {
+        val at = html.indexOf("</head>", ignoreCase = true)
+        return if (at >= 0) {
+            // 纯字符串切片拼接：不经过任何正则替换引擎，headCss 中的 $ / \ 永远是字面量
+            html.substring(0, at) + headCss + html.substring(at)
+        } else {
+            headCss + html
+        }
+    }
+
+    /**
      * 命中元素内容坐标 → 页码（与 JS __pageOfElem / __initReader.frag 同公式）：
      * page = floor((contentLeft - marginLeft) / pageWidth)。
      *
@@ -199,6 +224,27 @@ object ReaderHtml {
         val p = kotlin.math.floor((contentLeftPx - marginLeftPx) / pageWidthPx).toInt()
         return if (p < 0) 0 else p
     }
+
+    /**
+     * 0.4.47 竖排（writing-mode:vertical-rl）：内容坐标 → 页码。
+     * 竖排第一列贴内容区右缘（contentLeft ≈ pageWidth - margin），列向左延伸（contentLeft 变负）。
+     * 翻页步长【stepPx】取列宽（line-height）的整数倍 N×LH，使切点恒落在列边界、消除"半行"。
+     * 与 JS __xToPage 竖排分支同源：page = floor((W-M-contentLeft) / step)。
+     * contentLeft 为元素在【文档原始坐标系】的水平 left（已扣除 transform 位移）。
+     * stepPx<=0 时回退旧口径（净宽 pageWidth-2*margin），保持既有调用兼容。
+     */
+    fun pageFromContentLeftVertical(
+        contentLeftPx: Double, pageWidthPx: Double, marginPx: Double, stepPx: Double = 0.0
+    ): Int {
+        val step = if (stepPx > 0) stepPx else pageWidthPx - 2 * marginPx
+        if (step <= 0) return 0
+        val p = kotlin.math.floor((pageWidthPx - marginPx - contentLeftPx) / step).toInt()
+        return if (p < 0) 0 else p
+    }
+
+    /** 0.4.47：章节是否含 MathML（<math>，含 xmlns 前缀 <m:math>），决定是否加载 MathJax 引擎。 */
+    private val MATH_TAG_RE = Regex("(?i)<(?:[a-z][\\w.-]*:)?math\\b")
+    fun hasMath(html: String): Boolean = MATH_TAG_RE.containsMatchIn(html)
 
     // ————— M3.10：书内 CSS 字体提取与字体栈（纯 JVM，供单元测试） —————
 
@@ -212,6 +258,26 @@ object ReaderHtml {
         "ui-monospace", "math", "emoji", "fangsong"
     )
     private val FONT_NAME_RE = Regex("^[\\p{L}\\p{N} ._\\-]+$")
+    // 0.4.45：writing-mode 竖排声明检测（vertical-rl/lr 及旧名 tb-rl/tb-lr）
+    private val WRITING_MODE_RE = Regex(
+        "(?i)writing-mode\\s*:\\s*['\"]?(vertical-rl|vertical-lr|tb-rl|tb-lr)"
+    )
+
+    /**
+     * 0.4.45：判断章节是否为竖排排版，供弹注窗口选择横排/竖排样式。
+     * 检测内联 `<style>` 块、`style=` 属性与外链 CSS 文本中的 writing-mode 声明。
+     * 与阅读页 JS `__setupGeom` 的 computed 检测互补：这里做静态兜底（时序更早），
+     * JS 侧经 Bridge 回报后覆盖，二者一致。
+     */
+    fun isVerticalWriting(html: String, cssTexts: List<String> = emptyList()): Boolean {
+        val sources = ArrayList<String>(cssTexts.size + 4)
+        STYLE_BLOCK_RE.findAll(html).forEach { sources += it.groupValues[1] }
+        STYLE_ATTR_RE.findAll(html).forEach { m ->
+            sources += if (m.groupValues[1].isNotEmpty()) m.groupValues[1] else m.groupValues[2]
+        }
+        sources.addAll(cssTexts)
+        return sources.any { WRITING_MODE_RE.containsMatchIn(it) }
+    }
 
     /**
      * 从章节 HTML（内联 `<style>` 块、`style=` 属性）与外链 CSS 文本中提取书内声明的字体名。

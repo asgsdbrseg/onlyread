@@ -63,6 +63,24 @@ class EpubArchiveTest {
         assertEquals(2, book.spine.size)
     }
 
+    /** 0.4.44：spine page-progression-direction="rtl" → isRtl=true（左翻下一页）。 */
+    @Test
+    fun parseBook_readsRtlPageProgression() {
+        val opf = """<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+  <metadata><dc:title xmlns:dc="http://purl.org/dc/elements/1.1/">R</dc:title></metadata>
+  <manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest>
+  <spine page-progression-direction="rtl"><itemref idref="c1"/></spine>
+</package>"""
+        val rtlBook = EpubArchive(buildEpub(opf)).use { it.parseBook() }!!
+        assertEquals("rtl", rtlBook.pageProgressionDirection)
+        assertTrue("rtl 应使 isRtl=true", rtlBook.isRtl)
+
+        // 缺省 / ltr 均为默认方向，不反转
+        val ltrBook = EpubArchive(buildEpub(OPF_WITH_NAV)).use { it.parseBook() }!!
+        assertFalse("无 direction 属性不应反转", ltrBook.isRtl)
+    }
+
     /** 0.4.25：EPUB2 NCX 父 navPoint 必须先于子 navPoint 输出（旧后序解析把父排到子后）。 */
     private fun buildEpubWithNcx(ncx: String): File {
         val f = File.createTempFile("onlyread-ncx-", ".epub")

@@ -33,7 +33,11 @@ class FileBrowserActivity : Activity() {
     private lateinit var adapter: FileAdapter
     private lateinit var tvPath: TextView
     private lateinit var emptyText: TextView
+    private lateinit var listView: ListView
     private val PICK_EPUB = 4202 // EPUB 选择请求码
+
+    // 0.4.50：返回上级后要定位居中的子目录名（仅 goUp 时设置，navigateTo 消费一次）
+    private var pendingLocate: String? = null
 
     @Suppress("DEPRECATION")
     private var currentDir: File = File(Environment.getExternalStorageDirectory().absolutePath)
@@ -49,12 +53,15 @@ class FileBrowserActivity : Activity() {
         tvPath = findViewById(R.id.tvPath)
         emptyText = findViewById(R.id.tvEmpty)
         findViewById<View>(R.id.btnBack).setOnClickListener {
+            // 0.4.50：记住当前目录名，返回上级后在列表里定位它（尽量居中）
+            pendingLocate = currentDir.name
             if (!navigateTo(currentDir.parentFile)) finish()
         }
         // M2.2：系统文件选择器导入（免手动浏览目录）
         findViewById<View>(R.id.btnPick).setOnClickListener { pickEpub() }
         adapter = FileAdapter()
-        findViewById<ListView>(R.id.list).adapter = adapter
+        listView = findViewById(R.id.list)
+        listView.adapter = adapter
         // 0.4.41：优先恢复旋转前的目录；否则进入上次成功导入的文件夹（若仍有效）
         val restored = savedInstanceState?.getString("dir")
         val lastDir = ReaderPrefs.lastImportDir(this)
@@ -119,11 +126,33 @@ class FileBrowserActivity : Activity() {
         rows.addAll(list)
         adapter.notifyDataSetChanged()
         emptyText.visibility = if (list.isEmpty()) View.VISIBLE else View.GONE
+        // 0.4.51：返回上级后把刚才的子目录项滚到屏幕中间。0.4.50 用
+        // getView(0,null,list).measure(UNSPECIFIED,UNSPECIFIED) 取行高，无 LayoutParams 时
+        // 常量成 0 → visible=0 → setSelectionFromTop(idx,0) 把该项顶到屏幕顶端（用户反馈
+        // 「没在中间」）。改用 item_file.xml 的固定行高 52dp + 分隔线 1dp 精确换算像素，
+        // 再把目标项顶端放在「列表高/2 − 行高/2」处实现真正居中；ListView 会自动钳制，
+        // 当该项在列表顶端/底端附近、上方/下方不足以填满时自然贴边，符合预期。
+        val locate = pendingLocate
+        pendingLocate = null // 一次性消费
+        if (locate != null && list.isNotEmpty()) {
+            val idx = rows.indexOfFirst { it.isDir && it.file.name == locate }
+            if (idx >= 0) {
+                listView.post {
+                    if (listView.height <= 0 || idx >= rows.size) return@post
+                    val density = resources.displayMetrics.density
+                    val itemH = (53 * density).toInt().coerceAtLeast(1) // 52dp 行 + 1dp divider
+                    val topOffset = (listView.height / 2f - itemH / 2f).toInt().coerceAtLeast(0)
+                    listView.setSelectionFromTop(idx, topOffset)
+                }
+            }
+        }
         return true
     }
 
-    private fun importEpub(file: File) = runImport {
-        BookImporter.importFile(this@FileBrowserActivity, file).message
+    /** 0.4.49：rememberDir=true 仅用于自建浏览器目录点击——记忆上次路径；
+     *  SAF「系统文件浏览器」(pickEpub) 走默认 false，不记忆。 */
+    private fun importEpub(file: File, rememberDir: Boolean = false) = runImport {
+        BookImporter.importFile(this@FileBrowserActivity, file, rememberDir).message
     }
 
     /** 统一后台导入 + 结果回贴（目录点击 / SAF 选择共用）。 */
@@ -162,7 +191,7 @@ class FileBrowserActivity : Activity() {
                 .setImageResource(if (row.isDir) R.drawable.ic_folder else R.drawable.ic_file)
             v.findViewById<TextView>(R.id.name).text = row.file.name
             v.setOnClickListener {
-                if (row.isDir) navigateTo(row.file) else importEpub(row.file)
+                if (row.isDir) navigateTo(row.file) else importEpub(row.file, rememberDir = true)
             }
             return v
         }

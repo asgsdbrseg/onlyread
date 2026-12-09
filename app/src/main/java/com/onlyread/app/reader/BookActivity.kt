@@ -74,6 +74,8 @@ class BookActivity : Activity() {
         private const val KEY_TOTAL = "total_pages"
         private const val KEY_ANCHOR = "elem_ordinal"
         private const val HOST = "reader.local"
+        // 0.4.51：公式 SVG 内联查看器标记（JS 以该前缀回报 encodeURIComponent 后的 SVG XML）
+        private const val SVG_URI_SCHEME = "svgdata:"
         private const val PICK_FONT = 4201 // 字体选择请求码
         private const val M = 16 // 页内边距（CSS px）
         private const val V = 34 // 顶部预留高度（信息条），CSS px
@@ -83,6 +85,70 @@ class BookActivity : Activity() {
         private const val BASE_HEAD =
             "<style>html,body{margin:0;padding:0;}" +
                 "table{border-collapse:collapse;}td,th{padding:4px;}</style>"
+
+        /** 0.4.52 竖排半列根治：竖排时块的横向 margin/padding/border 会插进列间，
+         *  令列宽在 LH 与 LH+margin 间交替，固定步长 vStep=N×LH 的切点落到列中间 → 半列。
+         *  归零横向（物理 left/right）尺寸后，列宽严格=LH、边界成等距网格。
+         *  供 INIT_JS 的 #__vline 规则复用，并由单测断言防止回归。 */
+        internal const val VERTICAL_GRID_GUARD_CSS =
+            "margin-left:0 !important;margin-right:0 !important;" +
+                "padding-left:0 !important;padding-right:0 !important;" +
+                "border-left-width:0 !important;border-right-width:0 !important;"
+
+        /** 0.4.53 竖排重构：Hoshi-Reader 式「CSS 多列 + 原生 scrollTop 按页翻页」。
+         *  竖排时 #__wrap 是滚动容器：writing-mode:vertical-rl + column-width=PS（页高）
+         *  + height=PS + margin=上下左右边距，浏览器多列引擎保证列边界精确落在 PS 整数倍，
+         *  天然无半列。翻页=wrap.scrollTop=page*PS；横排仍用 transform 方案不变。
+         *  供单测断言防止回归（Kotlin 常量内联，不引入 Android 依赖）。 */
+        internal const val VERTICAL_SCROLL_ACTIVE =
+            "ws.setProperty('writing-mode','vertical-rl','important')"
+        internal const val VERTICAL_SCROLL_COLUMN =
+            "ws.setProperty('column-width',pS+'px','important')"
+        internal const val VERTICAL_SCROLL_PAGING =
+            "__r.page*__r.pS"
+        /** 0.4.54 竖排左边距修复：wrap 用净宽=视口-左右边距（不再全宽+margin 导致左侧溢出）。 */
+        internal const val VERTICAL_NET_WIDTH =
+            "netW=Math.max(100,Math.floor(w-mL-mR))"
+        /** 0.4.54 进度修复：竖排元素锚点不可靠，__anchorOrd 返回 -1 让 Kotlin 走页码定位。 */
+        internal const val VERTICAL_ANCHOR_INVALID =
+            "// 竖排改用纯页码定位（页码→scrollTop=page*PS 精确可靠）：这里返回 -1"
+
+        /** 0.4.56：封面/插图用的 <svg><image/></svg> 曾被 __isInteractive 一刀切判为交互元素，
+         *  命中链含 SVG → 返回 noop 被 Kotlin 消费，单击既不翻页也不弹目录。修复把 SVG 移出
+         *  交互标签正则，让单击落到 none 分支（左右翻页/中间目录）；公式 SVG 的外层
+         *  mjx-container 仍留在集合内、长按看图逻辑 __hitTestImg 均不变。供单测断言防回归。 */
+        internal const val SVG_TAP_WHITELIST_REGEX =
+            "^(SELECT|AUDIO|VIDEO|BUTTON|INPUT|TEXTAREA|OPTION|LABEL|FIELDSET|OPTGROUP|" +
+                "DETAILS|SUMMARY|MATH|MJX-CONTAINER|CANVAS|IFRAME|OBJECT|EMBED|PROGRESS|METER|DIALOG|TEMPLATE)$"
+
+        /** 0.4.57：竖排弹注超宽无法右滑——部分 Android WebView 对 vertical-rl + width:100%
+         *  元素的 scrollWidth 只返回容器宽（不计向左溢出），clamp 算得 max=0、滑动失效。
+         *  修复：#__fnv 改 right:0 + width:max-content（元素宽=内容真实宽、首列贴右），
+         *  滑动范围改用 offsetWidth-host.clientWidth。供单测断言防回归。 */
+        internal const val VERTICAL_FN_SWIPE_CSS =
+            "#__fnv{position:absolute;right:0;top:0;width:max-content;writing-mode:vertical-rl"
+        internal const val VERTICAL_FN_SWIPE_RANGE =
+            "max=Math.max(0,v.offsetWidth-host.clientWidth)"
+        /** 0.4.58 真正根因：横滑脚本拼在 <head> 的 popupCss 内，同步执行时 <body> 的
+         *  #__fnhost 尚未解析 → getElementById 返回 null → 直接 return、handler 从未绑定。
+         *  修复：用 DOMContentLoaded 包住初始化，待 body 就绪后再绑定。供单测防回归。 */
+        internal const val VERTICAL_FN_SWIPE_DOM_READY =
+            "document.addEventListener('DOMContentLoaded',function(){"
+
+        /** 0.4.59 致命语法错误修复：长按看图块原 catch(x){}}}}} 多一个 }，
+         *  整段 <script> 抛 SyntaxError、横滑/长按/跳转全部从未执行。
+         *  正确为 catch(x){}}}}（4 个 }：catch body + if(tsvg) + else-if + setTimeout cb）。供单测防回归。 */
+        internal const val FN_SCRIPT_LONGPRESS_TAIL =
+            "catch(x){}}}},500);},true);"
+
+        /** 0.5.0：阅读主界面选区菜单整体下移量（dp）；弹注弹窗菜单不偏移。 */
+        internal const val SEL_MENU_OFFSET_DP = 20
+
+        /** 0.5.0：菜单位于选区下方时的额外下移量（dp）；上方与弹注弹窗不叠加。 */
+        internal const val SEL_MENU_BELOW_EXTRA_DP = 10
+
+        /** 0.5.0：图片/ SVG 宽度上限（原 95vw）；正文与弹注同源，供单测防回归。 */
+        internal const val IMG_MAX_WIDTH_CSS = "max-width:100vw"
 
         /** M2 三套主题色板：页面底色 / 正文 / 链接 / 信息条底 / 信息条字 */
         private data class Palette(val bg: String, val text: String, val link: String, val infoBg: String, val infoText: String)
@@ -100,7 +166,8 @@ class BookActivity : Activity() {
         //    会按规范传播到视口而不生效，故必须用内层 wrap）
         // ④ 总页数= max(wrap.scrollWidth 推算, 末可见元素右缘推算) 双信号
         private val INIT_JS = """
-            window.__r={W:0,G:0,M:0,V:34,colW:0,page:0,total:1};
+            window.__r={W:0,G:0,M:0,V:5,Bx:0,colW:0,page:0,total:1,vert:false,
+              vStep:0,vLeft:0,pS:0,scrollEl:null};
             window.__wrapEl=null;
             function __wrap(){if(window.__wrapEl)return window.__wrapEl;
               var w=document.createElement('div');w.id='__wrap';
@@ -109,33 +176,108 @@ class BookActivity : Activity() {
               b.appendChild(w);window.__wrapEl=w;return w;}
             function __els(){var w=window.__wrapEl||__wrap();
               return w.querySelectorAll("p,h1,h2,h3,h4,h5,h6,li,blockquote,pre,td,th,div,img,svg,table,figure,figcaption,dl,dt,dd");}
+            // 0.4.48 竖排"半行"根治：竖排列宽=line-height，书内各元素行高常不一致（标题/正文/小字
+            // 实测 20/26/30px 三种），列物理边界便不是等距网格；旧版取"第一个元素行高"当 LH，
+            // vStep=N×LH 的切点必然落在某些列的中间 → 半行。这里统计所有可见元素的 line-height
+            // 众数作为正文主行高，并把 wrap 内行高统一为该值，使列宽严格=LH、切点恒在列边界。
+            // 只改行距不改字号，标题字仍大；竖排列宽统一是分页正确的前提。
+            function __dominantLH(wr){
+              var hist={},best=0,bestN=0;
+              var es=wr.querySelectorAll('p,div,li,td,th,span,a,blockquote,h1,h2,h3,h4,h5,h6,dt,dd,pre');
+              for(var i=0;i<es.length;i++){
+                var cs;try{cs=getComputedStyle(es[i]);}catch(e){continue;}
+                if(cs.display==='none'||cs.visibility==='hidden')continue;
+                var lh=parseFloat(cs.lineHeight);
+                if(!(lh>8&&lh<200))continue;
+                // 0.4.49：行数必须整数——出现小数时向下取整（Math.floor），否则列宽
+                // 25.6px 这种小数在 14 列后累积 5.6px 误差，切点落在列中间 → 半行。
+                var k=Math.floor(lh);hist[k]=(hist[k]||0)+1;
+                if(hist[k]>bestN){bestN=hist[k];best=k;}}
+              if(best>0)return best;
+              var fs=parseFloat(getComputedStyle(wr).fontSize)||16;
+              return Math.floor(fs*1.6);}
             function __setupGeom(){
               var de=document.documentElement;
-              var w=de.getBoundingClientRect().width;
-              if(!w||w<100)w=window.innerWidth||__r.W;
-              // ⚠️ 视口高度不能用 de.rect.height：html 高度会随内容增长（竖向不分栏的元凶）
+              // ⚠️ 视口宽高一律用 Kotlin 传入 / innerWidth-Height；documentElement 的 rect
+              // 在 writing-mode:vertical-rl 下返回内容总宽（列不断溢出撑开 html，实测 412px
+              // 视口能读到 1532px），绝不可当视口用。
+              var w=__r.W||window.innerWidth||de.clientWidth;
+              if(!w||w<100)w=de.getBoundingClientRect().width;
               var ph=window.innerHeight||de.clientHeight;
               if(!ph||ph<100)ph=872;
               if(__r.M<=0)__r.M=16;
-              if(!__r.G||__r.G<=0)__r.G=2*__r.M; // 列距=mL+mR（Kotlin 传入），兼容旧调用
+              if(!__r.G||__r.G<=0)__r.G=2*__r.M;
               __r.W=w;__r.H=ph;
-              // 非对称边距：colW=w-列距，stride=colW+列距=w，左缘偏移=__r.M
-              __r.colW=Math.max(200,w-__r.G);
-              __r.G=w-__r.colW;
               var b=document.body,wr=__wrap(),bs=b.style,ws=wr.style;
               bs.setProperty('width',w+'px','important');
               bs.setProperty('height',Math.ceil(ph)+'px','important');
               bs.setProperty('overflow','hidden','important');
               bs.setProperty('padding','0px','important');
-              ws.setProperty('width',__r.colW+'px','important');
-              ws.setProperty('column-width',__r.colW+'px','important');
-              ws.setProperty('column-gap',__r.G+'px','important');
-              ws.setProperty('padding-left',__r.M+'px','important');
-              ws.setProperty('height',(ph-(__r.V||34)-(__r.B||0))+'px','important'); // 上下边距预留，与 Kotlin mT/mB 一致
+              // 检测书写模式（须在注入样式与书内 CSS 生效之后取 computed 值）
+              var wm='';try{wm=(getComputedStyle(wr).writingMode||'');}catch(e){}
+              __r.vert=String(wm).indexOf('vertical')===0;
+              // 0.4.45：回报 Kotlin 供弹注窗口选横排/竖排样式（computed 权威，覆盖静态兜底）
+              try{ReaderBridge.onWritingMode(!!__r.vert);}catch(e){}
+              if(__r.vert){
+                // ——— 0.4.53 竖排重构：Hoshi-Reader 式 CSS 多列 + 原生 scrollTop 翻页 ———
+                // #__wrap 自身即滚动容器，无外层 transform / clip-path。writing-mode:vertical-rl
+                // 下 CSS 多列沿垂直方向堆叠（scrollHeight 随列增长、scrollWidth=单列宽），
+                // column-width=页高 PS 让浏览器多列引擎把每列切成恰好一屏：列边界精确落在 PS
+                // 整数倍，天然杜绝半列（Chromium 实测逐字符切点 0 半字）。
+                // 页高 PS = 视口高 - 上下边距；上下边距用 wrap 的 margin，左右用 margin。
+                var mT=__r.V||0,mB=__r.Bx||0,mL=__r.M;
+                // 0.4.54：竖排左边距失效根因——旧版 width=全宽 w 再叠加左右 margin，
+                // 总宽 w+mL+mR 超出视口；vertical-rl 的 block 轴从右向左，溢出向左撑，
+                // 实测 wrap.left=-10（应 +10），左侧文字贴屏幕边、左边距被吞。
+                // 修正：wrap 用【净宽】=视口-左右边距，margin 上下=mT/mB、左右=mL/mR，
+                // 总占位恰为视口，左右边距对称生效。mR 由 gap-mL 反推（Kotlin 传 gap=mL+mR）。
+                var mR=Math.max(0,(__r.G||0)-mL);
+                var netW=Math.max(100,Math.floor(w-mL-mR));
+                var pS=Math.max(100,Math.floor(ph-mT-mB));
+                __r.pS=pS;__r.scrollEl=wr;
+                ws.setProperty('writing-mode','vertical-rl','important');
+                ws.setProperty('-webkit-writing-mode','vertical-rl','important');
+                ws.setProperty('text-orientation','mixed','important');
+                ws.setProperty('width',netW+'px','important');
+                ws.setProperty('height',pS+'px','important');
+                ws.setProperty('box-sizing','border-box','important');
+                ws.setProperty('overflow','hidden','important');
+                ws.setProperty('margin',mT+'px '+mR+'px '+mB+'px '+mL+'px','important');
+                ws.setProperty('padding','0px','important');
+                ws.setProperty('column-width',pS+'px','important');
+                ws.setProperty('column-gap','0px','important');
+                ws.setProperty('orphans','1','important');
+                ws.setProperty('widows','1','important');
+                ws.setProperty('transform','none','important');
+                bs.removeProperty('clip-path');
+                // 与旧变量保持兼容（供 report/anchor 等共用逻辑），竖排步长=页高 PS。
+                __r.vStep=pS;__r.vLeft=0;
+                __r.colW=pS;
+              } else {
+                // ——— 横排：原 transform + 多列方案完全不动 ———
+                bs.removeProperty('clip-path');
+                __r.scrollEl=null;
+                __r.colW=Math.max(200,w-__r.G);
+                __r.G=w-__r.colW;
+                ws.setProperty('width',__r.colW+'px','important');
+                ws.setProperty('column-width',__r.colW+'px','important');
+                ws.setProperty('column-gap',__r.G+'px','important');
+                ws.setProperty('padding-left',__r.M+'px','important');
+                ws.setProperty('padding-right','0px','important');
+                ws.setProperty('height',(ph-(__r.V||5)-(__r.Bx||0))+'px','important');
+                ws.setProperty('margin','0px','important');
+                ws.setProperty('box-sizing','content-box','important');
+                ws.setProperty('transform','none','important');
+              }
             }
             function __lastRight(){var els=__els();
               for(var i=els.length-1;i>=0;i--){var r=els[i].getBoundingClientRect();
               if(r.width>0||r.height>0)return r.right;}return 0;}
+            // 0.4.44 竖排：最左元素的文档原始 left（负向增长），用于推算总页数
+            function __lastLeft(){var els=__els();var m=0;
+              for(var i=0;i<els.length;i++){var r=els[i].getBoundingClientRect();
+                if(r.width>0||r.height>0){if(m===0||r.left<m)m=r.left;}}
+              return m;}
             /** 0.4.25：归零根滚动。WebView 对同文档 # 锚点的原生导航会改
              *  documentElement.scrollLeft，与 wrap 的 transform 叠加后整屏分栏错位
              *  （两栏同时露出 / 文字被裁）；每次 __apply 都强制回到 (0,0)。 */
@@ -143,23 +285,55 @@ class BookActivity : Activity() {
               try{window.scrollTo(0,0);}catch(e){}
               try{var d=document.documentElement;d.scrollLeft=0;d.scrollTop=0;}catch(e){}
               try{document.body.scrollLeft=0;document.body.scrollTop=0;}catch(e){}}
+            // 0.4.53：竖排改用 Hoshi 式 scrollTop 翻页后，元素「内容坐标」= 视口 y + 当前
+            // scrollTop - wrap 视口顶。getBoundingClientRect 已含 scrollTop，加回即为滚动前
+            // 的内容位置；横排仍用 transform 补偿 page*W 换算，二者互不干扰。
+            function __wrapTop(){var t=0;try{t=(window.__wrapEl||__wrap()).getBoundingClientRect().top;}catch(e){}return t;}
+            function __pageX(r){return __r.vert
+              ? (r.top-__wrapTop()+__r.scrollEl.scrollTop)   // 竖排：内容空间 Y（列堆叠方向）
+              : (r.left+__r.page*__r.W);}                    // 横排：内容空间 X
+            function __xToPage(x){var p=__r.vert
+              ? Math.floor(x/__r.pS)                         // 竖排：内容 Y / 页高 PS
+              : Math.floor((x-__r.M)/__r.W);                 // 横排：首列贴左(M)，步长=列距 W
+              if(!(p>=0))p=0;if(p>__r.total-1)p=__r.total-1;return p;}
             function __apply(){var el=window.__wrapEl;if(!el)return;
-              el.style.setProperty('transform','translateX('+(-__r.page*__r.W)+'px)','important');
+              if(__r.vert){
+                // Hoshi：翻页=滚动容器 scrollTop=page*页高，浏览器多列边界精确对齐，无半列。
+                var maxS=Math.max(0,(el.scrollHeight||0)-__r.pS);
+                var s=Math.min(Math.max(0,__r.page*__r.pS),maxS);
+                try{el.scrollTop=s;__r.scrollEl.scrollTop=s;}catch(e){}
+              } else {
+                el.style.setProperty('transform','translateX('+(-__r.page*__r.W)+'px)','important');
+              }
               __resetScroll();}
             function __meas(){__setupGeom();var wr=__wrap();
               wr.style.setProperty('transform','none','important');
-              var t1=Math.max(1,Math.round((wr.scrollWidth+__r.M)/__r.W));
-              var ext=__lastRight();
-              var t2=(ext>__r.M)?Math.ceil((ext-__r.M)/__r.W):1;
-              __r.total=Math.max(1,t1,t2);
+              if(__r.vert){
+                // Hoshi 页数：maxScroll 取整页 → floor((scrollHeight-PS)/PS)+1
+                var sh=wr.scrollHeight||0;
+                __r.total=Math.max(1,Math.floor(Math.max(0,sh-__r.pS)/__r.pS)+1);
+              } else {
+                var t1=Math.max(1,Math.round((wr.scrollWidth+__r.M)/__r.W));
+                var ext=__lastRight();
+                var t2=(ext>__r.M)?Math.ceil((ext-__r.M)/__r.W):1;
+                __r.total=Math.max(1,t1,t2);
+              }
               __apply();}
             function __pageOfElem(ord){var els=__els();var el=els[ord];if(!el)return -1;
-              var x=el.getBoundingClientRect().left+__r.page*__r.W;
-              return Math.floor((x-__r.M)/__r.W);}
+              return __xToPage(__pageX(__hitRect(el)||el.getBoundingClientRect()));}
             function __anchorOrd(){var lim=__r.W-__r.M-8;var els=__els();
+              if(__r.vert){
+                // 0.4.54 进度记录错乱根治：竖排 CSS 多列下，getBoundingClientRect().top
+                // 无法映射到页码——同一列带里的多个 <p> 被浏览器分配到不同水平列，但 rect.top
+                // 完全相同（实测 p0..p4 均为 -6155）；横跨多页的容器并集高度更是命中所有页。
+                // 因此元素序号锚点(ord)在竖排下不可靠：旧版恒返回 0，保存 Anchor.Elem(0,page)
+                // 后恢复时 __pageOfElem(0)=0 覆盖 fallbackPage，进度永远回退到章节开头。
+                // 竖排改用纯页码定位（页码→scrollTop=page*PS 精确可靠）：这里返回 -1，
+                // Kotlin 侧 curAnchor<0 自动走 Anchor.Page/Frac 分支，彻底绕开不可靠元素锚点。
+                return -1;}
               for(var i=0;i<els.length;i++){var r=els[i].getBoundingClientRect();
-              if(r.width<=0||r.height<=0)continue;
-              if(r.left>=-2&&r.left<lim)return i;}return -1;}
+                if(r.width<=0||r.height<=0)continue;
+                if(r.left>=-2&&r.left<lim)return i;}return -1;}
             // 0.4.23：回报当前页所属目录标题锚点（从页首元素向前找最近的目录 id），
             // 使同文件多标题时目录当前项跟随阅读位置，而不是固定取最后一条。
             // 0.4.37：上报必达——旧版把「锚点/目录计算」与 onLayout 上报放在同一个 try 里，
@@ -187,10 +361,7 @@ class BookActivity : Activity() {
                     anc.removeAttribute('data-fnhide');__meas();
                     r=fe.getBoundingClientRect();break;}
                   anc=anc.parentNode;}}
-              var x=r.left+__r.page*__r.W;
-              var pg=Math.floor((x-__r.M)/__r.W);
-              if(!(pg>=0))pg=0;if(pg>__r.total-1)pg=__r.total-1;
-              return pg;}
+              return __xToPage(__pageX(r));}
             // ————— 0.4.24：全文搜索命中词精确定位 —————
             // 旧实现把 data-srch0 加在整个命中【块】上，再用 getBoundingClientRect() 换算页码。
             // 但 CSS 多列下跨列块是 fragmented element：getBoundingClientRect() 返回所有列
@@ -225,10 +396,7 @@ class BookActivity : Activity() {
             /** 命中词所在页（内容坐标）；跨列块也精确，不会被碎片并集带偏。 */
             function __pageOfHit(fe){
               var r=__hitRect(fe);if(!r)return -1;
-              var x=r.left+__r.page*__r.W;
-              var pg=Math.floor((x-__r.M)/__r.W);
-              if(!(pg>=0))pg=0;if(pg>__r.total-1)pg=__r.total-1;
-              return pg;}
+              return __xToPage(__pageX(r));}
             // 0.4.41：跳转落地自校正。多列布局下 getClientRects()[0] 对跨列块
             // 取最左碎片，标题/命中词落在列尾时算出的页码会比视觉所在页【提前 1-2 页】。
             // 这里不依赖 rect 的精确碎片，而是直接验证：把 wrap 试移到推算页，
@@ -236,11 +404,21 @@ class BookActivity : Activity() {
             // （跳晚了）就后退一页，最多微调 3 页。原本准确时元素已在视口内，不动。
             function __refinePage(el,pg){
               if(!el||!(pg>=0)||!window.__wrapEl)return pg;
+              // 0.4.54：竖排元素 rect 无法映射页码（同列带多元素 top 相同、跨页块并集命中所有页），
+              // rect 自校正是错误的。竖排页码由 Anchor.Page/fallbackPage 精确给出，跳过校正。
+              if(__r.vert)return pg;
               var saved=__r.page;
               for(var k=0;k<3;k++){
                 __r.page=pg;__apply();
                 var r=null;try{r=el.getBoundingClientRect();}catch(e){}
                 if(!r||(r.width<=0&&r.height<=0))break;
+                if(__r.vert){
+                  // 0.4.53：Hoshi scrollTop 分页下，元素内容 Y=(r.top-wrapTop)+scrollTop，
+                  // 精确按 PS 整页对齐；用命中块首个 clientRect 重算页码即可，无需再试探平移。
+                  var wr=__hitRect(el)||r;
+                  var p=__xToPage(wr.top-__wrapTop()+__r.scrollEl.scrollTop);
+                  if(p!==pg&&p>=0){pg=p;}
+                  break;}
                 var L=__r.M,R=__r.M+__r.colW;
                 if(r.left>=R){if(pg<__r.total-1){pg++;continue;}break;}
                 if(r.right<=L){if(pg>0){pg--;continue;}break;}
@@ -270,7 +448,9 @@ class BookActivity : Activity() {
             function __reanchor(){if(!window.__initAnchor||window.__touched||!window.__initDone)return;
               __meas();var a=window.__initAnchor,target=-1,refEl=null;
               if(a.elem!==undefined&&a.elem!==null&&a.elem>=0){
-                refEl=__els()[a.elem];target=__pageOfElem(a.elem);}
+                // 0.4.54：竖排元素锚点不可靠，以保存页码 fb 为准（兼容旧存档）。
+                if(__r.vert){target=Math.max(0,Math.min(a.fb||0,__r.total-1));refEl=null;}
+                else{refEl=__els()[a.elem];target=__pageOfElem(a.elem);}}
               else if(a.frac!==undefined&&a.frac!==null){
                 target=Math.round(a.frac*(__r.total-1));}
               else if(a.frag!==undefined&&a.frag!==null){
@@ -289,12 +469,15 @@ class BookActivity : Activity() {
               // 保证 Kotlin 侧 gotReport 一定能收到（与重试窗口配合，超时才降级）。
               try{if(window.__initWd)clearTimeout(window.__initWd);
                 window.__initWd=setTimeout(function(){try{__report();}catch(e){}},1200);}catch(e){}
-              __r.W=W||0;__r.G=G||0;__r.M=Mx||0;__r.V=Vx||34;__r.B=Bx||0;__meas();
+              __r.W=W||0;__r.G=G||0;__r.M=Mx||0;__r.V=Vx||5;__r.Bx=Bx||0;__meas();
               window.__initAnchor=anchor||null;window.__touched=false;window.__initDone=false;
               var de=document.documentElement;de.scrollLeft=0;de.scrollTop=0;
               var pg=0;
               if(anchor&&anchor.elem!==undefined&&anchor.elem!==null&&anchor.elem>=0){
-                var p=__pageOfElem(anchor.elem);pg=p>=0?p:Math.max(0,Math.min(anchor.fb||0,__r.total-1));}
+                // 0.4.54：竖排元素锚点不可靠（见 __anchorOrd 注释），历史存档的 elem 序号
+                // 会算成 0；竖排一律以保存时的页码 fb 为准，兼容旧存档。
+                pg=__r.vert?Math.max(0,Math.min(anchor.fb||0,__r.total-1))
+                  :(__pageOfElem(anchor.elem)>=0?__pageOfElem(anchor.elem):Math.max(0,Math.min(anchor.fb||0,__r.total-1)));}
               else if(anchor&&anchor.frac!==undefined){pg=Math.round(anchor.frac*(__r.total-1));}
               else if(anchor&&anchor.frag){
                 // 同文件多标题/搜索锚：先按真实 id/name 命中，未命中才回退 data-srch0
@@ -331,12 +514,15 @@ class BookActivity : Activity() {
                 (document.head||document.documentElement).appendChild(st);}
               // 0.4.34：与 ReaderHtml.themeCss 同源。夜间不再强制 color:inherit / 链接 !important，
               // 书内文字颜色在三个主题下都保留（旧版夜间会把朱批红字抹成主题色）。
-              var css='html,body{background:'+bg+' !important;color:'+text+' !important;}';
+              // 0.4.51：与 ReaderHtml.themeCss 同源。主题底色只设 html、body 保持透明——
+              // 0.4.50 给 body 也设了不透明 background-color，铺满画布盖住 html 的背景图。
+              var css='html{background-color:'+bg+' !important;color:'+text+' !important;}';
+              css+='body{color:'+text+' !important;}';
               css+='body a{color:'+link+';}';
               css+=night?'mark.__srch{background:#6b5900 !important;color:#fff !important;}'
                         :'mark.__srch{background:#ffd54f !important;color:#111 !important;}';
               st.textContent=css;
-              try{document.body.style.setProperty('background',bg,'important');}catch(e){}};
+              try{document.body.style.setProperty('background-color','transparent','important');}catch(e){}};
             window.__setFont=function(px,lh,fam,anchor){var wr=__wrap(),ws=wr.style,de=document.documentElement,ds=de.style;
               if(px>0){ws.setProperty('font-size',px+'px','important');
                 // rem 相对根字号：必须同时设 html 根字号才能影响 rem 排版
@@ -455,53 +641,90 @@ class BookActivity : Activity() {
               __go(pg,1);return true;
             };
             // 命中测试：优先注释标记/图片，未命中返回 none（由 Kotlin 决定翻页/呼出）
+            // 0.4.50：统一「交互/语义元素」判定——命中任一即消费点击（不翻页、不弹目录）。
+            // 替代过去逐 tag 打补丁（SELECT/AUDIO/VIDEO/无href A/details/svg/button…）：
+            // 只有点在无交互语义的空白处（body/wrap/p/div/span 等纯排版区）才返回 none，
+            // 交 Kotlin 按区域翻页/弹目录。新增语义元素只需进这个集合，无需改遍历逻辑。
+            window.__isInteractive=function(el){
+              if(!el||el.nodeType!==1)return false;
+              var tag=(el.tagName||'').toUpperCase();
+              // 表单控件 / 媒体 / 图形 / 语义容器
+              // 0.4.56：SVG 移出交互集合——封面 <svg><image/></svg> 单击须走翻页/目录白名单。
+              // 公式 SVG 的外层 mjx-container 仍在集合内（单击不误翻页），长按看图逻辑不变。
+              if(/^(SELECT|AUDIO|VIDEO|BUTTON|INPUT|TEXTAREA|OPTION|LABEL|FIELDSET|OPTGROUP|DETAILS|SUMMARY|MATH|MJX-CONTAINER|CANVAS|IFRAME|OBJECT|EMBED|PROGRESS|METER|DIALOG|TEMPLATE)$/.test(tag))return true;
+              // role=交互控件
+              var role='';try{role=el.getAttribute&&el.getAttribute('role')||'';}catch(e){}
+              if(role&&/^(button|link|checkbox|radio|tab|menuitem|menuitemcheckbox|menuitemradio|switch|slider|spinbutton|combobox|listbox|option|treeitem|searchbox|textbox)$/i.test(role))return true;
+              // 脚本挂钩 / 可编辑 / 可聚焦 / 显式 tabindex
+              try{
+                if(el.hasAttribute('onclick')||el.hasAttribute('contenteditable')||el.hasAttribute('tabindex'))return true;
+              }catch(e){}
+              // EPUB 语义注释标记（非 A 的 span/div 等），同样不可当空白翻页
+              var et='';try{et=el.getAttribute('epub:type')||
+                (el.getAttributeNS&&el.getAttributeNS('http://www.idpf.org/2007/ops','type'))||'';}catch(e){}
+              if(et&&/(footnote|note|endnote|rearnote|noteref)/i.test(et))return true;
+              return false;
+            };
             window.__hitTest=function(x,y){
               var el=null;
               try{el=document.elementFromPoint(x,y);}catch(e){}
-              while(el&&el.nodeType===1){
-                var tag=el.tagName;
-                if(tag==='A'){
-                  var href=el.getAttribute('href')||'';
-                  // 0.4.42：无 href 的 <a>（多看 duokan-footnote 常写成
-                  // <a class="duokan-footnote"><img .../></a>，仅作样式/占位）虽无动作，
-                  // 也必须消费此次点击：否则点在屏幕中间会落到 none → Kotlin 的 mid
-                  // 分支弹出目录。返回 noop 由 Java 侧直接忽略，既不翻页也不弹目录。
-                  if(!href)return 'noop';
-                  // 非注释类链接：一律不弹注。
-                  // 0.4.27：同文档 # 锚点（EPUB2 裸注释 / 普通交叉引用）就地翻页，
-                  // 不再交 WebView 原生导航——后者可能触发 loadSpine 整章重载落回章首。
-                  // click 捕获监听器同样会处理（双保险，__goFrag 幂等）。
-                  if(!__isNoteRef(el)){
-                    if(href.charAt(0)==='#'){
-                      try{window.__goFrag(href.substring(1));}catch(e){}
-                      return 'jump';
-                    }
-                    return href?'link':'none';
-                  }
-                  // 跨文件 noteref：note.xhtml#frag → 由 click 捕获监听器就地弹层并阻止原生导航；
-                  // 此处只返回 'fn' 抑制翻页，不再重复转发弹注
-                  if(href&&href.indexOf('#')>=0&&href.charAt(0)!=='#'&&!/^(https?:|mailto:|tel:)/i.test(href)){
-                    return 'fn';
-                  }
+              // 收集从命中点到根的元素链；A 的链接/注释语义优先（即使被 svg/img 包裹）
+              var chain=[],p=el;
+              while(p&&p.nodeType===1){chain.push(p);p=p.parentNode;}
+              var aEl=null;
+              for(var i=0;i<chain.length;i++){if(chain[i].tagName==='A'){aEl=chain[i];break;}}
+              if(aEl){
+                var href=aEl.getAttribute('href')||'';
+                // 0.4.42：无 href 的 <a>（多看 duokan-footnote 常写成
+                // <a class="duokan-footnote"><img .../></a>，仅作样式/占位）虽无动作，
+                // 也必须消费此次点击：否则点在屏幕中间会落到 none → Kotlin 的 mid 分支弹出目录。
+                if(!href)return 'noop';
+                // 非注释类链接：一律不弹注。0.4.27：同文档 # 锚点就地翻页（交 WebView 原生
+                // 导航会 loadSpine 整章重载落回章首）；click 捕获监听器同样处理，双保险。
+                if(!__isNoteRef(aEl)){
                   if(href.charAt(0)==='#'){
-                    var t=__findAnchor(href.substring(1));
-                    if(t){var b='';try{b=t.outerHTML||t.innerHTML||'';}catch(e){}
-                      try{ReaderBridge.onFootnote(String(b).slice(0,80000));}catch(e){}
-                      return 'fn';}
-                    return 'fn-miss';
+                    try{window.__goFrag(href.substring(1));}catch(e){}
+                    return 'jump';
                   }
-                  // 无 # 的 noteref（目标为整篇注释文件）：同样只弹注、不跳章
-                  if(href&&!/^(https?:|mailto:|tel:)/i.test(href))return 'fn';
-                  return 'link';
+                  return href?'link':'none';
                 }
-                // 0.4.25：单击图片不再进查看器（改为长按 __hitTestImg）。
-                // 注释标记常写成 <a href="#fn1"><img .../></a>，必须继续向上找到 <a>
-                // 才能触发注释跳转；裸图片则一路落到 none，按区域翻页。
-                el=el.parentNode;
+                if(href&&href.indexOf('#')>=0&&href.charAt(0)!=='#'&&!/^(https?:|mailto:|tel:)/i.test(href))return 'fn';
+                if(href.charAt(0)==='#'){
+                  var t=__findAnchor(href.substring(1));
+                  if(t){var b='';try{b=t.outerHTML||t.innerHTML||'';}catch(e){}
+                    try{ReaderBridge.onFootnote(String(b).slice(0,80000));}catch(e){}
+                    return 'fn';}
+                  return 'fn-miss';
+                }
+                if(href&&!/^(https?:|mailto:|tel:)/i.test(href))return 'fn';
+                return 'link';
               }
+              // 0.4.50 统一判定：链上任一交互/语义元素消费点击；否则才是无语义空白处。
+              for(var j=0;j<chain.length;j++){if(__isInteractive(chain[j]))return 'noop';}
               return 'none';
             };
-            /** 0.4.25：长按专用——只找图片并转发大图查看，不受外层 <a> 影响。 */
+            /** 0.4.51：把 MathJax 公式 SVG 序列化为可独立渲染的 XML。
+             *  fontCache=global 下字形在 #MJX-SVG-global-cache 的 <defs>，必须合并进来；
+             *  currentColor 换成实际文字色（查看器背景是主题色），并放大尺寸便于查看。
+             *  返回 svgdata:<encodeURIComponent(xml)>，Kotlin 解码后把 <svg> 内联进查看器
+             *  body（不走 <img src=data:>，避免 WebView 对内部 <use> 引用渲染失败）。 */
+            window.__svgDataUri=function(svg){
+              var clone=svg.cloneNode(true);
+              try{
+                var cache=document.getElementById('MJX-SVG-global-cache');
+                var defs=cache&&cache.querySelector('defs');
+                if(defs)clone.insertBefore(defs.cloneNode(true),clone.firstChild);
+                var col='';try{col=getComputedStyle(svg).color;}catch(e){}
+                if(!col)col='#000';
+                var xml=new XMLSerializer().serializeToString(clone);
+                xml=xml.split('currentColor').join(col);
+                if(xml.indexOf('xmlns=')<0)xml=xml.replace('<svg','<svg xmlns="http://www.w3.org/2000/svg"');
+                // ex 单位在独立 SVG 里无法解析，改放大后的固定像素尺寸（内联时 CSS 再自适应）
+                xml=xml.replace(/width="[^"]*"/,'width="760"').replace(/height="[^"]*"/,'height="500"');
+                return 'svgdata:'+encodeURIComponent(xml);
+              }catch(e){return '';}
+            };
+            /** 0.4.25：长按专用——找图片 / MathJax 公式 SVG 转发大图查看，不受外层 <a> 影响。 */
             window.__hitTestImg=function(x,y){
               var el=null;try{el=document.elementFromPoint(x,y);}catch(e){}
               while(el&&el.nodeType===1){
@@ -512,9 +735,29 @@ class BookActivity : Activity() {
                   var alt=el.getAttribute('alt')||'';
                   try{ReaderBridge.onImage(String(abs),String(alt));}catch(e){}
                   return 'img';}
+                // 0.4.50/51：长按公式 SVG → 序列化后送查看器（替代 MathJax 右键菜单）。
+                // elementFromPoint 可能落在 mjx-container 或 svg 内部 <use>/<path>，故向上找 svg。
+                var isMjx=false;
+                if(el.tagName==='svg')isMjx=/MJX-|mjx/i.test(el.outerHTML||'');
+                if(!isMjx&&el.className&&String(el.className).indexOf('mjx-container')>=0)isMjx=true;
+                if(isMjx){
+                  var s=el;while(s&&s.tagName!=='svg')s=s.parentNode;
+                  var targetSvg=(s&&s.tagName==='svg')?s:(el.querySelector?el.querySelector('svg'):null);
+                  if(targetSvg){var uri=window.__svgDataUri(targetSvg);
+                    if(uri){try{ReaderBridge.onImage(uri,'公式');}catch(e){}
+                      window.__imgLongPressUntil=Date.now()+900;return 'img';}}
+                  return 'img-miss';}
                 el=el.parentNode;}
               return 'none';
             };
+            // 0.4.50：屏蔽 MathJax 右键菜单——长按公式只进图片查看器，不弹 CtxtMenu。
+            // 捕获阶段拦截，阻止 MathJax 在 mjx-container 上注册的 contextmenu 处理器。
+            document.addEventListener('contextmenu',function(e){
+              var t=e.target;while(t&&t.nodeType===1){
+                if(t.tagName==='svg'&&/MJX-/.test(t.outerHTML||'')||
+                   (t.className&&String(t.className).indexOf('mjx-container')>=0)){
+                  e.preventDefault();e.stopPropagation();return;}
+                t=t.parentNode;}},true);
             // 0.4.27：同文档 # 锚点在 JS 捕获阶段就地翻页并阻止原生导航。此前非注释类
             // 链接完全交给 WebView 原生导航 → 一旦 shouldOverrideUrlLoading 未识别为同文档
             // （fragment 丢失 / 路径解析成别的章）就走 loadSpine 整章重载，落地为章节开头。
@@ -562,6 +805,27 @@ class BookActivity : Activity() {
             document.addEventListener('selectionchange',function(){
               clearTimeout(__selT);__selT=setTimeout(__selReport,250);
             },false);
+            // 0.4.47：MathJax（MathML→SVG）异步排版完成后回报 Kotlin 重排分页。
+            // 轮询 startup.promise（ready 钩子的 this/defaultReady 语义在 WebView 不稳定），
+            // 只通知一次；__recompute 在 onMathReady 回调里由 Kotlin 触发，保持当前页。
+            (function(){
+              if(!document.getElementById('mjx-engine'))return;
+              var done=false;
+              function chk(){
+                if(done)return;
+                try{
+                  if(window.MathJax&&window.MathJax.startup&&window.MathJax.startup.promise){
+                    window.MathJax.startup.promise.then(function(){
+                      if(done)return;done=true;
+                      try{ReaderBridge.onMathReady()}catch(e){}
+                    });
+                    return;
+                  }
+                }catch(e){}
+                setTimeout(chk,60);
+              }
+              chk();
+            })();
         """.trimIndent()
     }
 
@@ -624,8 +888,8 @@ class BookActivity : Activity() {
     private var bookFonts: List<String> = emptyList()
     private var mL = 16            // 左边距（CSS px，M2.2 可自定义）
     private var mR = 16            // 右边距
-    private var mT = 34            // 上边距（含信息条预留）
-    private var mB = 16            // 下边距
+    private var mT = 5             // 上边距（0.4.53 默认 5，加载前由 ReaderPrefs 覆盖）
+    private var mB = 5             // 下边距（同上）
     private var lastWvW = 0
     private var lastWvH = 0
     private val relayoutPending = Runnable { relayoutPreserve() }
@@ -637,6 +901,10 @@ class BookActivity : Activity() {
     private var curDir = ""             // 当前章节目录（弹注 baseURL，解析相对 CSS/图片）
     private var curSpinePath = ""       // 当前章节 zip 内路径（同文件脚注解析基准）
     private var curFnPath = ""          // 当前弹注内容来源文件（弹注内点击注释标记的解析基准）
+    // 0.4.45：当前章节是否竖排（writing-mode:vertical-rl/lr）。doLoad 静态兜底 + JS computed 回报覆盖。
+    // 弹注据此选横排/竖排窗口：竖排时高 50vh、横向滑动无滚动条。
+    @Volatile
+    private var curVertical = false
     // 0.4.22：搜索高亮覆盖由后台线程写、加载章节的后台线程读，必须并发容器
     private val pendingSrchHtml = ConcurrentHashMap<Int, Pair<String, String>>() // (spineIdx → html/charset)
     @Volatile
@@ -812,9 +1080,12 @@ class BookActivity : Activity() {
                 // 兼容：菜单残留但无选区状态的兜底
                 if (selPopup?.isShowing == true) { selPopup?.dismiss(); return true }
                 val w = webView.width.coerceAtLeast(1)
+                // 0.4.44：OPF page-progression-direction="rtl" 时左右语义反转——
+                // 左翻下一页、右翻上一页（日式/港台竖排 EPUB 惯例）；中间仍是目录区。
+                val rtl = epub?.isRtl == true
                 val zone = when {
-                    e.x < w * 0.4f -> "prev"
-                    e.x > w * 0.6f -> "next"
+                    e.x < w * 0.4f -> if (rtl) "next" else "prev"
+                    e.x > w * 0.6f -> if (rtl) "prev" else "next"
                     else -> "mid"
                 }
                 handleTap(e.x, e.y, zone)
@@ -844,7 +1115,7 @@ class BookActivity : Activity() {
             when (hit?.trim()?.removeSurrounding("'")?.removeSurrounding("\"") ?: "none") {
                 "fn", "img", "jump" -> Unit  // 弹层 / 同文档锚点翻页均已由 JS 就地完成
                 "link" -> Unit               // 跨文件链接：交给 WebView 原生导航跳章，不翻页
-                "noop" -> Unit               // 0.4.42：无 href 的 <a> 消费点击，中间区域也不弹目录
+                "noop" -> Unit               // 交互/语义元素消费点击，中间区域也不弹目录（0.4.50 统一判定）
                 "fn-miss" -> Toast.makeText(this, R.string.footnote_empty, Toast.LENGTH_SHORT).show()
                 "img-miss" -> Toast.makeText(this, R.string.image_fail, Toast.LENGTH_SHORT).show()
                 else -> when (zone) {        // none：正文按翻页处理
@@ -938,7 +1209,15 @@ class BookActivity : Activity() {
         @JavascriptInterface
         fun onImage(url: String, alt: String) {
             if (destroyed) return
-            ui.post { showImage(url, alt) }
+            // 0.4.51：公式 SVG 用 data URI + <img src> 在部分 Android WebView 里不渲染
+            // （内部 <use> 引用同文档 defs 被 WebView 的 image 解码器丢弃）。改走内联 SVG
+            // 查看器：JS 以 svgdata: 前缀回报，这里解码后把 <svg> 直接嵌进查看器 body。
+            if (url.startsWith(SVG_URI_SCHEME)) {
+                val xml = url.removePrefix(SVG_URI_SCHEME)
+                ui.post { showSvg(xml, alt) }
+            } else {
+                ui.post { showImage(url, alt) }
+            }
         }
 
         /** M2.2：弹注内点击注释标记 → 就地刷新弹注为所引注释内容（复用跨文件提取链路） */
@@ -954,6 +1233,24 @@ class BookActivity : Activity() {
             if (destroyed) return
             val h = cssH.toFloatOrNull() ?: return
             ui.post { applyFnHeight(h) }
+        }
+
+        /** 0.4.45：正文 computed writing-mode 检测结果回报 → 覆盖静态兜底，供弹注窗口分支用 */
+        @JavascriptInterface
+        fun onWritingMode(vertical: Boolean) {
+            if (destroyed) return
+            ui.post { curVertical = vertical }
+        }
+
+        /** 0.4.47：MathJax 完成 MathML→SVG 排版后回报 → 重测分页几何并上报（保持当前页）。
+         *  MathJax 异步替换 <math> 为 <mjx-container>，改变元素尺寸与列数，必须在其后重排。 */
+        @JavascriptInterface
+        fun onMathReady() {
+            if (destroyed) return
+            ui.post {
+                if (destroyed) return@post
+                runJs("try{window.__recompute&&window.__recompute()}catch(e){}")
+            }
         }
 
         /** M3：长按选区上报（文本 + 视口矩形 CSS px）→ 直接弹出菜单（0.4.5 已验证可显示；
@@ -1194,10 +1491,24 @@ class BookActivity : Activity() {
             "#__wrap{width:${colW}px !important;padding-left:${mL}px !important;padding-top:${mT}px !important;" +
             "column-width:${colW}px !important;column-gap:${gap}px !important;height:${h2}px !important;" +
             "column-fill:auto !important;position:relative;box-sizing:content-box !important;}" +
-            // M3.11：图片宽度上限 95vw，不加 !important（书内 CSS 可覆盖）；
+            // 0.5.0：图片宽度上限 100vw（原 95vw），不加 !important（书内 CSS 可覆盖）；
             // 高度保护同样不加 important，对齐/浮动/环绕完全跟随书内 CSS
-            "img,svg{max-width:95vw;}body img,body svg{max-height:${h2 - 4}px;}" +
+            "img,svg{max-width:100vw;}body img,body svg{max-height:${h2 - 4}px;}" +
             "table{max-width:100%;}" +
+            // 0.4.48：MathJax SVG 输出默认 display:inline-block + overflow:visible，长公式
+            // （如表格里的 r=(u+v+w)/(1+t²)-q/(2+t)）宽度超出单元格后横向溢出，压到相邻列
+            // 文字上。样本刻意不设 overflow/max-content，故在阅读器侧约束：公式容器不超过
+            // 单元格宽，超宽时内部横向滚动（MathJax 官方对长公式的标准做法）。
+            "mjx-container[jax=\"SVG\"]{max-width:100% !important;overflow-x:auto !important;" +
+            "overflow-y:hidden !important;display:inline-block !important;vertical-align:middle !important;}" +
+            "mjx-container[jax=\"SVG\"]>svg{max-width:100% !important;height:auto !important;}" +
+            // 0.4.50：屏蔽 MathJax 右键菜单/选区提示——长按公式改为进图片查看器，
+            // 不允许弹出 MathJax 的 CtxtMenu 菜单（含 Show Math As / Copy to Clipboard 等）。
+            ".CtxtMenu_MenuFrame{display:none !important;}" +
+            // 0.4.51：公式整体禁选——长按 SVG 进查看器时不触发文字选择（与长按 PNG 图片
+            // 一样的体验）；user-select:none 同时阻止双击/长按在公式上选出文本或弹出选择手柄。
+            "mjx-container[jax=\"SVG\"],mjx-container[jax=\"SVG\"] *{-webkit-user-select:none !important;" +
+            "user-select:none !important;-webkit-touch-callout:none !important;}" +
             // M3.10：正文里的长网址等连续无空格串默认不在内部断行，超出列宽后被
             // body{overflow:hidden} 裁掉，还会和下一页（下一栏）文字重叠。
             // break-word 只在单词本身超过行宽时才断开，中文与常规西文排版不受影响。
@@ -1213,17 +1524,29 @@ class BookActivity : Activity() {
         val tocFrags = org.json.JSONArray(
             toc.filter { it.spineIndex == index && it.frag.isNotEmpty() }.map { it.frag }
         ).toString()
+        // 0.4.47：MathJax（SVG 输出，字体内联无外部依赖）渲染 MathML，与 reasily 一致。
+        // 配置必须在库加载【前】定义；startup.ready 挂 typeset Promise，完成后回报 Kotlin 重排分页。
+        // 仅当本章含 <math> 时才加载，避免每章都白解析 1.9MB 引擎。
+        val mathJaxHead = if (ReaderHtml.hasMath(markedHtml)) {
+            "<script>window.MathJax={svg:{fontCache:'global'},startup:{typeset:true}};</script>" +
+                "<script id=\"mjx-engine\" defer src=\"https://$HOST/mathjax/mml-svg.js\"></script>"
+        } else ""
         val script = "<script>" + INIT_JS +
             "window.__tocFrags=" + tocFrags + ";" +
             "window.onerror=function(m,s,l){try{ReaderBridge.onJsError(String(m)+'@'+l);}catch(e){}}" +
             "</script>"
         // 备注：markedHtml 已由后台线程的 ReaderHtml.markChapterForReader 生成（含 data-fnhide 标记与保留的 data-srch0）；
         // 此处仅做廉价拼接注入，主线程不承受大正则开销。
-        val full = injectHead(markedHtml, BASE_HEAD + themeCss() + typographyCss() + pagedCss + script)
+        val full = ReaderHtml.injectHead(
+            markedHtml, mathJaxHead + BASE_HEAD + themeCss() + typographyCss() + pagedCss + script
+        )
 
         // 弹注样式来源：提取书籍自带 <head>（去脚本），注入发生在提取之后，不受污染
         curHead = Regex("(?is)<head[^>]*>(.*?)</head>").find(markedHtml)?.groupValues?.get(1)
             ?.replace(Regex("(?is)<script[\\s\\S]*?</script>"), "") ?: ""
+        // 0.4.45：竖排静态兜底检测（JS computed 回报 onWritingMode 随后覆盖）。
+        // 外链 CSS 的 writing-mode 由 JS 回报兜底；内联 style 块这里即可命中。
+        curVertical = ReaderHtml.isVerticalWriting(curHead) || ReaderHtml.isVerticalWriting(markedHtml)
         curDir = itemPath.substringBeforeLast('/', "")
         val base = "https://$HOST/book/$bookId/" + if (curDir.isEmpty()) "" else "$curDir/"
         webView.loadDataWithBaseURL(base, full, "text/html", charset, null)
@@ -1253,13 +1576,6 @@ class BookActivity : Activity() {
             }
         }, 4600)
     }
-
-    private fun injectHead(html: String, headCss: String): String =
-        if (html.contains("</head>", ignoreCase = true)) {
-            html.replaceFirst(Regex("</head>", RegexOption.IGNORE_CASE), headCss + "</head>")
-        } else {
-            headCss + html
-        }
 
     private fun runJs(js: String) {
         if (webView.width <= 0) return
@@ -2348,7 +2664,35 @@ class BookActivity : Activity() {
         val fnFontPx = ReaderPrefs.fnFont(this).coerceIn(10, 24)
         // 字族与正文同源：fontFamilyRules("body") 统一生成（「书内」时不注入，沿用书籍 head 样式）；
         // M3.12：三种模式均为无 important 的兜底栈，书内 CSS 的字体层级完整保留
+        // 0.4.45 竖排弹注专用样式：书 head 里的 body{writing-mode:vertical-rl} 会把弹注 body
+        // 变成竖排，被外层垂直 ScrollView 压成一条线。竖排时强制 body 回横排容器，内容放入
+        // 内层竖排 div（高=100%容器=50vh），横向滑动由下方 JS touch 拖动 transform 实现。
+        val verticalCss = if (curVertical) (
+            "html,body{writing-mode:horizontal-tb !important;overflow:hidden !important;" +
+            "height:100% !important;width:100% !important;}" +
+            "#__fnhost{position:absolute;left:0;top:0;right:0;bottom:0;overflow:hidden;touch-action:none;}" +
+            // 0.4.46：去掉 white-space:nowrap——竖排下现在wrap 会让文字挤成单列、沿垂直方向
+            // 无限溢出，触发外层垂直滚动（用户看到"向上滑动"）。去掉后竖排文字按容器高度
+            // 自然换行成多列，超出宽度由下方 touch 拖动横向滑动查看。
+            // 0.4.47：#__fnv 是绝对定位元素，必须显式给 width，否则 shrink-to-fit 会把整段
+            // 竖排内容撑成一条超宽的"单行"（实测 3488px），文字沿垂直方向溢出 → 用户看到
+            // "单行、上下滚动"。补 width:100% 后宽度=容器宽，竖排文字按容器高度换成多列，
+            // 超宽部分由下方 touch 拖动 transform 横向查看。
+            // 0.4.57：竖排列从右往左堆，width:100% 下内容向左溢出（负 x）；部分 Android WebView
+            // 对 writing-mode:vertical-rl 元素的 scrollWidth 只返回容器宽（不计左溢出），
+            // 导致 clamp 的 max=0、无法向右滑。改 right:0 + width:max-content：元素右缘贴
+            // 容器右侧（首列贴右，阅读顺序正确），自身宽度=内容真实宽度，滑动范围改用可靠的
+            // offsetWidth-host.clientWidth 计算（见下方 0.4.57 clamp）。
+            "#__fnv{position:absolute;right:0;top:0;width:max-content;writing-mode:vertical-rl !important;" +
+            "height:100% !important;box-sizing:border-box;padding:14px;font-size:${fnFontPx}px !important;" +
+            "line-height:1.65 !important;}" +
+            "#__fnv p,#__fnv div,#__fnv li,#__fnv blockquote{margin-top:0;margin-bottom:0;}"
+            ) else ""
         val popupCss = "<style>" + fontFaceCss() +
+            // 0.4.44：rem 相对 html 根字号。书内注释常用 rem 标注字号/间距，
+            // 只设 body font-size 时 rem 仍按浏览器默认 16px 计算，注释字号设置对其无效。
+            // 与正文 __setFont / typographyRules 同源：html 与 body 一起设根字号。
+            "html{font-size:${fnFontPx}px !important;}" +
             // M3.7：弹注窗口改直角——压制书籍 CSS 可能给 html/body 设置的圆角/阴影
             "html,body{border-radius:0 !important;box-shadow:none !important;}" +
             // 0.4.37：文档层滚动条也隐藏（双保险，配合 WebView 原生滚动条关闭）。
@@ -2360,19 +2704,32 @@ class BookActivity : Activity() {
             "body{margin:0;padding:14px;background:${p.bg} !important;color:${p.text} !important;" +
             "font-size:${fnFontPx}px !important;line-height:1.65 !important;word-break:break-word;}" +
             fontFamilyRules("body") +
-            // M3.11：取消图片强制居中（display:block / margin:auto / float:none 全部移除），
-            // 对齐与环绕完全跟随书内 CSS；仅保留 95vw 宽度上限且不加 !important
-            "img,svg{max-width:95vw;}" +
+            // 0.5.0：取消图片强制居中（display:block / margin:auto / float:none 全部移除），
+            // 对齐与环绕完全跟随书内 CSS；宽度上限改为 100vw（原 95vw）且不加 !important
+            "img,svg{max-width:100vw;}" +
+            // 0.4.48：与正文页同源——约束弹注内 MathJax 公式不溢出单元格/容器
+            "mjx-container[jax=\"SVG\"]{max-width:100% !important;overflow-x:auto !important;" +
+            "overflow-y:hidden !important;display:inline-block !important;vertical-align:middle !important;}" +
+            "mjx-container[jax=\"SVG\"]>svg{max-width:100% !important;height:auto !important;}" +
+            // 0.4.50：与正文页同源——屏蔽弹注内 MathJax 菜单
+            ".CtxtMenu_MenuFrame{display:none !important;}" +
+            // 0.4.51：弹注内公式同样禁选，长按不弹文字选择手柄
+            "mjx-container[jax=\"SVG\"],mjx-container[jax=\"SVG\"] *{-webkit-user-select:none !important;" +
+            "user-select:none !important;-webkit-touch-callout:none !important;}" +
             "aside{display:block !important;}" +
             "a{color:${p.link};text-decoration:none;}" +
             "sup{font-size:.75em;}" +
             "blockquote{margin:.6em 0 .6em 1em;border-left:3px solid ${p.link};padding-left:.6em;}" +
+            verticalCss + // 0.4.45：竖排弹注专用（横排时为空）
             "</style>" +
             // 0.4.25 弹注内交互：单击图片不再进查看器（改为长按），注释标记常是 <a><img/></a>，
             // 单击须继续向上找到 <a> 才能跳转到所引注释；普通链接不再误弹一层。
             // 高度钩子：load/字体就绪/延迟重测后上报文档高度（主动定窗）
             "<script>" +
-            "function __fh(){try{ReaderBridge.onFnH(String(document.documentElement.getBoundingClientRect().height))}catch(e){}}" +
+            // 0.4.45：竖排弹注高度固定 50vh（由 Kotlin 侧定窗），不上报内容高度，
+            // 也不参与自适应；横排仍按内容高定窗。
+            "var __vert=" + curVertical + ";" +
+            "function __fh(){if(__vert)return;try{ReaderBridge.onFnH(String(document.documentElement.getBoundingClientRect().height))}catch(e){}}" +
             "window.addEventListener('load',__fh);" +
             "if(document.fonts&&document.fonts.ready){document.fonts.ready.then(__fh);}" +
             "setTimeout(__fh,150);setTimeout(__fh,450);" +
@@ -2394,6 +2751,16 @@ class BookActivity : Activity() {
             "if(!v)return false;" +
             "var t=' '+String(v).toLowerCase().replace(/[^a-z0-9-]+/g,' ')+' ';" +
             "return t.indexOf(' noteref ')>=0||t.indexOf(' doc-noteref ')>=0;}" +
+            // 0.4.50：MathJax 公式 SVG 序列化为 data URI（合并全局 defs + currentColor→实色 + 放大），
+            // 与正文页 __svgDataUri 同源；长按公式进图片查看器，替代被屏蔽的 MathJax 菜单。
+            "function __svgDataUri(svg){var clone=svg.cloneNode(true);try{" +
+            "var cache=document.getElementById('MJX-SVG-global-cache'),defs=cache&&cache.querySelector('defs');" +
+            "if(defs)clone.insertBefore(defs.cloneNode(true),clone.firstChild);" +
+            "var col='';try{col=getComputedStyle(svg).color}catch(x){}if(!col)col='#000';" +
+            "var xml=new XMLSerializer().serializeToString(clone);xml=xml.split('currentColor').join(col);" +
+            "if(xml.indexOf('xmlns=')<0)xml=xml.replace('<svg','<svg xmlns=\"http://www.w3.org/2000/svg\"');" +
+            "xml=xml.replace(/width=\"[^\"]*\"/,'width=\"760\"').replace(/height=\"[^\"]*\"/,'height=\"500\"');" +
+            "return 'svgdata:'+encodeURIComponent(xml);}catch(x){return '';}}" +
             // 长按计时：500ms 内不移动才认定为看图，抬起/移动/取消均清除；
             // 命中后 __lpFired 抑制随后补发的 click，避免同时跳注释。
             "var __lpT=null,__lpFired=false,__lpX=0,__lpY=0;" +
@@ -2402,13 +2769,26 @@ class BookActivity : Activity() {
             "if(e.touches.length!==1)return;__lpFired=false;" +
             "__lpX=e.touches[0].clientX;__lpY=e.touches[0].clientY;__lpClear();" +
             "__lpT=setTimeout(function(){__lpT=null;" +
-            "var el=document.elementFromPoint(__lpX,__lpY);" +
-            "while(el&&el.nodeType===1&&el.tagName!=='IMG')el=el.parentNode;" +
-            "if(el&&el.tagName==='IMG'){__lpFired=true;" +
-            "var src=el.getAttribute('src')||'';if(!src)return;" +
+            "var el=document.elementFromPoint(__lpX,__lpY),hit=null;" +
+            "while(el&&el.nodeType===1){" +
+            "if(el.tagName==='IMG'){hit=el;break;}" +
+            "var isM=(el.tagName==='svg'&&/MJX-/.test(el.outerHTML||''))||" +
+            "(el.className&&String(el.className).indexOf('mjx-container')>=0);" +
+            "if(isM){var s=el;while(s&&s.tagName!=='svg')s=s.parentNode;" +
+            "hit=(s&&s.tagName==='svg')?s:el;break;}el=el.parentNode;}" +
+            "if(hit&&hit.tagName==='IMG'){__lpFired=true;" +
+            "var src=hit.getAttribute('src')||'';if(!src)return;" +
             "var iu=src;try{iu=new URL(src,document.baseURI).href}catch(x){}" +
-            "var alt=el.getAttribute('alt')||'';" +
-            "try{ReaderBridge.onImage(String(iu),String(alt))}catch(x){}}},500);},true);" +
+            "var alt=hit.getAttribute('alt')||'';" +
+            "try{ReaderBridge.onImage(String(iu),String(alt))}catch(x){}" +
+            "}else if(hit){__lpFired=true;" +
+            "var tsvg=hit.tagName==='svg'?hit:hit.querySelector?hit.querySelector('svg'):null;" +
+            // 0.4.59：修复致命语法错误——原 catch(x){}}}}} 多一个 }，导致整段 <script>
+            // 抛 SyntaxError: missing ) after argument list、全部脚本（横滑/长按/跳转）从未执行。
+            // 正确：catch body {} + 闭 if(tsvg) + 闭 else-if + 闭 setTimeout callback = 4 个 }，
+            // 随后 ,500) 收 setTimeout、},true) 收 addEventListener。
+            "if(tsvg){var uri=__svgDataUri(tsvg);if(uri)try{ReaderBridge.onImage(uri,'公式')}" +
+            FN_SCRIPT_LONGPRESS_TAIL +
             "document.addEventListener('touchmove',function(e){if(e.touches.length===1&&" +
             "(Math.abs(e.touches[0].clientX-__lpX)>12||Math.abs(e.touches[0].clientY-__lpY)>12))__lpClear();},true);" +
             "document.addEventListener('touchend',function(){__lpClear();},true);" +
@@ -2423,20 +2803,65 @@ class BookActivity : Activity() {
             "if(!href)return;if(/^(mailto:|tel:)/i.test(href))return;" +
             "e.preventDefault();e.stopPropagation();" +
             "var abs=href;try{abs=new URL(href,document.baseURI).href}catch(x){}" +
-            "try{ReaderBridge.onPopupRef(String(abs))}catch(x){}},true);</script>"
+            "try{ReaderBridge.onPopupRef(String(abs))}catch(x){}},true);" +
+            // 0.4.46：竖排弹注横向滑动——内层 #__fnv 竖排从右到左排，首列贴右即 tx=0；
+            // 内容超宽时列向左溢出，向右拖使 tx 增大露出左侧后续列。
+            // 0.4.57：部分 Android WebView 对 writing-mode:vertical-rl + width:100% 元素的
+            // scrollWidth 只返回容器宽（不计向左溢出），导致 max=0、无法滑动。改由 CSS 的
+            // right:0 + width:max-content 让元素自身宽度=内容真实宽度，这里用可靠的
+            // offsetWidth-host.clientWidth 算范围（getBoundingClientRect().width 亦可用，
+            // 但 offsetWidth 为整数、更稳）。
+            // 0.4.58 真正根因：本脚本拼在 popupCss 内、位于 <head>，同步执行时 <body> 的
+            // #__fnhost/#__fnv 尚未解析，getElementById 返回 null → 旧版直接 return、handler
+            // 从未绑定，横滑始终失效（0.4.57 的 offsetWidth 改动没碰到这一层）。必须用
+            // DOMContentLoaded 包住初始化，待 body 就绪后再取元素绑定。
+            (if (curVertical) (
+                "document.addEventListener('DOMContentLoaded',function(){" +
+                "(function(){var host=document.getElementById('__fnhost'),v=document.getElementById('__fnv');" +
+                "if(!host||!v)return;var tx=0,max=0,x0=0,drag=false;" +
+                "function clamp(){max=Math.max(0,v.offsetWidth-host.clientWidth);" +
+                "if(tx<0)tx=0;if(tx>max)tx=max;}" +
+                "function apply(){v.style.transform='translateX('+tx+'px)';}" +
+                // 首列贴右：初始 tx=0（内容最右列即第一段）
+                "function init(){tx=0;clamp();apply();}" +
+                "init();window.addEventListener('resize',init);" +
+                // 字体就绪后列宽会变，重测
+                "if(document.fonts&&document.fonts.ready)document.fonts.ready.then(function(){setTimeout(init,60);});" +
+                "setTimeout(init,200);" +
+                "host.addEventListener('touchstart',function(e){if(e.touches.length!==1)return;" +
+                "drag=true;x0=e.touches[0].clientX;},true);" +
+                "host.addEventListener('touchmove',function(e){if(!drag||e.touches.length!==1)return;" +
+                "var dx=e.touches[0].clientX-x0;x0=e.touches[0].clientX;" +
+                "tx+=dx;clamp();apply();e.preventDefault();},true);" +
+                "host.addEventListener('touchend',function(){drag=false;},true);" +
+                "host.addEventListener('touchcancel',function(){drag=false;},true);" +
+                "})();});"
+                ) else "") +
+            "</script>"
         // base 含完整文件路径：弹注内 #fragment 才能解析回来源文件（openCrossRef 依赖）
         val base = "https://$HOST/book/$bookId/" + (if (dir.isEmpty()) "" else "$dir/") +
             srcPath.substringAfterLast('/')
+        // 0.4.45：竖排弹注内容包进内层竖排 div（高=容器=50vh），外层 host 作横向滑动裁剪窗口；
+        // 横排维持原结构（body 直接装内容，垂直 ScrollView）。
+        val bodyHtml = if (curVertical)
+            "<div id=\"__fnhost\"><div id=\"__fnv\">" + targetHtml + "</div></div>"
+        else targetHtml
         val doc = "<html><head><meta charset=\"utf-8\">" + headCss + popupCss + "</head><body>" +
-            targetHtml + "</body></html>"
+            bodyHtml + "</body></html>"
         wv.loadDataWithBaseURL(base, doc, "text/html", "utf-8", null)
-        // WebView 高度=内容实高（WRAP_CONTENT），ScrollView/窗口随之收缩；
+        // 横排：WebView 高度=内容实高（WRAP_CONTENT），ScrollView/窗口随之收缩；
+        // 竖排：WebView 高度固定 50vh（内层竖排 div 高=100%=容器），横向滑动在 WebView 内完成。
         // 重新赋 params 触发完整重布局，避免上一弹注的尺寸残留（旧“最大高度”假象根因）
+        val halfH = (resources.displayMetrics.heightPixels * 0.5f).toInt()
         wv.layoutParams = ViewGroup.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ViewGroup.LayoutParams.MATCH_PARENT, if (curVertical) halfH else ViewGroup.LayoutParams.WRAP_CONTENT
         )
-        val sc = ScrollView(this)
-        sc.isVerticalScrollBarEnabled = false // M3：滚动条隐藏但不影响滚动
+        // 0.4.48：竖排弹注的横向滑动由 WebView 内 #__fnhost 的 touch handler 完成，外层若用
+        // ScrollView 会拦截触摸、且其自身可垂直滚动 → 用户感觉"依然上下滑动"。竖排改用不可
+        // 滚动的 FrameLayout，触摸全权交给内层横滑 handler；横排仍用 ScrollView 自适应高度。
+        val sc: ViewGroup = if (curVertical) FrameLayout(this) else ScrollView(this).also {
+            it.isVerticalScrollBarEnabled = false // M3：滚动条隐藏但不影响滚动
+        }
         sc.addView(wv)
         // M2.2/M3：Reasily 式中央弹窗——无标题栏无 ✕（遮罩点击/返回键关闭），
         // 高度=min(内容高, 80% 屏高)：内容不超高时无滚动条，超出才滚动；
@@ -2450,7 +2875,8 @@ class BookActivity : Activity() {
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
                 )
             )
-            fb.layoutParams.height = ViewGroup.LayoutParams.WRAP_CONTENT // 重置高度等重测
+            // 竖排固定 50vh；横排重置高度等重测
+            fb.layoutParams.height = if (curVertical) halfH else ViewGroup.LayoutParams.WRAP_CONTENT
         } else {
             val box = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -2467,7 +2893,7 @@ class BookActivity : Activity() {
                 addView(
                     box, FrameLayout.LayoutParams(
                         (resources.displayMetrics.widthPixels * 0.92f).toInt(),
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        if (curVertical) halfH else ViewGroup.LayoutParams.WRAP_CONTENT, // 0.4.45：竖排固定 50vh
                         android.view.Gravity.CENTER // M2.2：Reasily 式屏幕中央弹窗
                     )
                 )
@@ -2505,9 +2931,10 @@ class BookActivity : Activity() {
 
     private fun Float.dip(): Float = this * resources.displayMetrics.density
 
-    /** 弹注浮层主动定高：min(内容高, 80% 屏高)——内容不超高时不出现滚动条 */
+    /** 弹注浮层主动定高：横排 min(内容高, 80% 屏高)；竖排固定 50vh（0.4.45，不参与自适应） */
     private fun applyFnHeight(cssH: Float) {
         val box = fnPanelBox ?: return
+        if (curVertical) return // 竖排已在布局时固定 50vh，忽略内容高度上报
         val cap = (resources.displayMetrics.heightPixels * 0.80f).toInt()
         val px = ((cssH * resources.displayMetrics.density).toInt() + 2).coerceAtMost(cap)
         if (box.layoutParams.height != px) {
@@ -2528,7 +2955,8 @@ class BookActivity : Activity() {
 
     /** 选区菜单：复制 / 分享 / 搜索（发到全文搜索）+ ColorDict 与通用文字接口应用图标。
      *  0.5.0：完全退回 0.4.5 行为——每次 selectionchange 直接 dismiss+show 重建，
-     *  定位下方优先（选区底 + 12dp），放不下移上方，再放不下贴屏底 */
+     *  定位下方优先（选区底 + 12dp），放不下移上方，再放不下贴屏底；
+     *  主界面菜单整体下移 20dp（上方/下方均生效），位于选区下方时再下移 10dp，弹注弹窗菜单不变 */
     private fun showSelectionMenu(text: String, l: Float, t: Float, r: Float, b: Float, fromFn: Boolean = false) {
         selPopup?.dismiss()
         if (text.isBlank()) return
@@ -2668,6 +3096,15 @@ class BookActivity : Activity() {
         val bottomLimit = screenH - bars.bottom
         if (y + mh > bottomLimit) {
             y = (bottomLimit - mh - (16 * d).toInt()).coerceAtLeast(minY) // 上下都放不下：贴安全区底
+        }
+        // 0.5.0：阅读主界面选区菜单整体下移 20dp——无论最终落在选区上方还是下方都生效；
+        // 若菜单最终落在选区下方（菜单顶 > 选区底），再额外下移 10dp。
+        // 弹注弹窗菜单（fromFn=true）保持原样。下移后钳制到安全区，避免压到状态栏/导航栏。
+        if (!fromFn) {
+            var off = SEL_MENU_OFFSET_DP
+            if (y > selB) off += SEL_MENU_BELOW_EXTRA_DP
+            y = (y + (off * d).toInt())
+                .coerceAtMost(bottomLimit - mh).coerceAtLeast(minY)
         }
         pw.showAtLocation(window.decorView, android.view.Gravity.NO_GRAVITY, x.coerceAtLeast(0), y.coerceAtLeast(0))
         selPopup = pw
@@ -2864,6 +3301,69 @@ class BookActivity : Activity() {
             (o.getChildAt(i) as? WebView)?.let { runCatching { it.destroy() } }
         }
         imgOverlay = null
+    }
+
+    /**
+     * 0.4.51：公式 SVG 查看器。把 JS 序列化并 URL 编码后的 <svg> 直接内联进 body——
+     * 不走 <img src="data:image/svg+xml">，因为部分 Android WebView 的图片解码器会
+     * 丢掉 MathJax 用 <use xlink:href="#..."> 引用的全局字形 defs，导致公式空白。
+     * 内联后 <use> 与 defs 同处一个文档，WebView 正常渲染；复用图片查看器的全屏 overlay
+     * （点空白关闭 + system bar insets）。XML 已由 JS 注入 xmlns 且无脚本，安全。
+     */
+    private fun showSvg(xmlEncoded: String, alt: String = "") {
+        val svgXml = try {
+            java.net.URLDecoder.decode(xmlEncoded, "UTF-8")
+        } catch (e: Exception) {
+            xmlEncoded
+        }
+        // 极简校验：必须是 <svg 开头且不含脚本，避免异常内容注入
+        if (!svgXml.trimStart().startsWith("<svg") ||
+            svgXml.contains("<script", ignoreCase = true)) return
+        val p = pal()
+        val note = alt.trim().let { if (it == "公式") "" else it } // 默认标记不占位
+        val safeNote = note.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        val capHtml = if (note.isEmpty()) "" else "<div id=\"cap\">$safeNote</div>"
+        val capCss = if (note.isEmpty()) "" else
+            "#cap{max-width:92%;margin:14px auto 0;color:${p.text};font-size:16px;" +
+                "line-height:1.6;text-align:center;white-space:normal;word-break:break-word;}"
+        val html = "<html><head><meta charset=\"utf-8\">" +
+            "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1," +
+            "minimum-scale=0.2,maximum-scale=8,user-scalable=yes\">" +
+            "<style>html,body{margin:0;padding:0;min-height:100%;background:${p.bg};color:${p.text};}" +
+            "body{display:flex;flex-direction:column;align-items:center;justify-content:center;" +
+            "min-height:100vh;box-sizing:border-box;padding:12px 6px 24px;}" +
+            "#fx{width:94vw;max-width:94vw;overflow-x:auto;overflow-y:hidden;text-align:center;}" +
+            "#fx svg{max-width:100% !important;height:auto !important;}" +
+            capCss + "</style></head><body>" +
+            "<div id=\"fx\">$svgXml</div>$capHtml</body></html>"
+        val wv = NoMenuWebView(this)
+        wv.settings.apply {
+            javaScriptEnabled = false
+            builtInZoomControls = true
+            displayZoomControls = false
+            setSupportZoom(true)
+            useWideViewPort = true
+            loadWithOverviewMode = true
+            defaultTextEncodingName = "utf-8"
+        }
+        wv.setBackgroundColor(Color.parseColor(p.bg))
+        wv.layoutParams = ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        closeImgOverlay()
+        val overlay = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor(p.bg))
+            addView(wv, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            setOnClickListener { closeImgOverlay() }
+        }
+        imgOverlay = overlay
+        (window.decorView as ViewGroup).addView(
+            overlay, ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        SystemBarInsets.applyTo(overlay)
+        overlay.alpha = 0f
+        overlay.animate().alpha(1f).setDuration(120).start()
+        wv.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
     }
 
     /** 阅读设置面板：主题/字号/行距/字族即时生效，排版参数按书持久化 */
@@ -3184,6 +3684,16 @@ class BookActivity : Activity() {
             val f = File(ReaderPrefs.fontPath(this))
             if (f.exists()) return WebResourceResponse("font/ttf", null, f.inputStream())
             return null
+        }
+        // 0.4.47：MathJax 引擎（assets/mml-svg.js）经拦截通道以内联 page 同源提供。
+        // 用 reader.local 同源而非 file://，避免 mixed-content / 跨域限制。
+        if (url.host == HOST && url.path == "/mathjax/mml-svg.js") {
+            return try {
+                WebResourceResponse("application/javascript", "utf-8", assets.open("mathjax/mml-svg.js"))
+            } catch (e: Exception) {
+                Logx.w(TAG, "MathJax 资源缺失", e)
+                null
+            }
         }
         if (url.host != HOST) return null
         val path = url.path ?: return null

@@ -1,27 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
-<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<!-- 0.4.52：从 FrameLayout 改为 LinearLayout Vertical——顶部标题栏/底部进度栏
+     改为独立占位（不再用 layout_gravity 叠在 webView 上），避免遮挡书的背景图。
+     webView+touchOverlay 放进中间 weight=1 的 FrameLayout，高度随上下栏显隐自适应。 -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
-    android:layout_height="match_parent">
+    android:layout_height="match_parent"
+    android:orientation="vertical">
 
-    <com.onlyread.app.reader.NoMenuWebView
-        android:id="@+id/webView"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent" />
-
-    <!-- 决策 #16：触摸层接管点击（左40%上页/中20%目录/右40%下页） -->
-    <View
-        android:id="@+id/touchOverlay"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:clickable="true"
-        android:focusable="true" />
-
-    <!-- FR-11：顶部信息条（当前章节标题） -->
+    <!-- FR-11：顶部信息条（当前章节标题）——独立占一行，不覆盖 webView 背景 -->
     <TextView
         android:id="@+id/infoBar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_gravity="top"
         android:background="#FFFFFFFF"
         android:ellipsize="end"
         android:gravity="center"
@@ -35,12 +25,33 @@
         android:textStyle="bold"
         android:visibility="gone" />
 
-    <!-- M2.2：底部进度条（百分比 · 页码 · 章节） -->
+    <!-- 阅读区：webView + 触摸层，占满剩余空间 -->
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1">
+
+        <com.onlyread.app.reader.NoMenuWebView
+            android:id="@+id/webView"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
+        <!-- 决策 #16：触摸层接管点击（左40%上页/中20%目录/右40%下页）；M3 起保持 GONE，
+             翻页手势实际绑定在 webView 的 OnTouchListener 上，此层仅作占位保留 -->
+        <View
+            android:id="@+id/touchOverlay"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:clickable="true"
+            android:focusable="true" />
+
+    </FrameLayout>
+
+    <!-- M2.2：底部进度条（百分比 · 页码 · 章节）——独立占一行 -->
     <TextView
         android:id="@+id/bottomBar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_gravity="bottom"
         android:background="#FFFFFFFF"
         android:gravity="center"
         android:paddingStart="12dp"
@@ -51,4 +62,4 @@
         android:textColor="@color/text_main"
         android:textSize="12sp"
         android:visibility="gone" />
-</FrameLayout>
+</LinearLayout>

@@ -178,6 +178,7 @@ class EpubArchive(file: File) : Closeable {
         var inMetadata = false
         var inManifest = false
         var inSpine = false
+        var pageProgressionDirection: String? = null
         var capture: String? = null
         val manifest = HashMap<String, EpubItem>()
         // 0.4.41：保留 itemref 的 linear 属性——linear="no" 章节顺序翻页跳过，
@@ -189,7 +190,13 @@ class EpubArchive(file: File) : Closeable {
                 XmlPullParser.START_TAG -> when (localName(parser)) {
                     "metadata" -> inMetadata = true
                     "manifest" -> inManifest = true
-                    "spine" -> inSpine = true
+                    "spine" -> {
+                        inSpine = true
+                        // 0.4.44：读取阅读方向——rtl 时左翻下一页、右翻上一页（与 ltr 相反）
+                        if (pageProgressionDirection == null) {
+                            pageProgressionDirection = attr(parser, "page-progression-direction")
+                        }
+                    }
                     "title", "creator", "language", "publisher" -> if (inMetadata) capture = localName(parser)
                     "meta" -> if (inMetadata && attr(parser, "name")?.equals("cover", true) == true) {
                         coverMetaId = attr(parser, "content")
@@ -302,7 +309,8 @@ class EpubArchive(file: File) : Closeable {
             spine = spineReading,
             toc = toc,
             navPath = navPath,
-            navPaths = navPaths
+            navPaths = navPaths,
+            pageProgressionDirection = pageProgressionDirection
         )
     }
 
