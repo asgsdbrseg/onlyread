@@ -48,6 +48,7 @@ import com.onlyread.app.util.Logx
 import com.onlyread.app.util.SystemBarInsets
 import com.onlyread.app.util.UriPath
 import com.onlyread.app.util.ZipPaths
+import android.os.Environment
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -85,6 +86,16 @@ class BookActivity : Activity() {
         private const val BASE_HEAD =
             "<style>html,body{margin:0;padding:0;}" +
                 "table{border-collapse:collapse;}td,th{padding:4px;}</style>"
+
+        /**
+         * 0.5.4：分页容器由裸 <div id="__wrap"> 改为自定义标签 <onlyread-body id="__wrap">。
+         * 根因：分页时把 body 所有子节点搬进一个新 div，导致原本书里"没套 div"的 <p>
+         * 运行时全部变成 `div p` 的后代，误命中书内 `div p{font-family:仿宋}` 等后代选择器，
+         * 覆盖了 body 的字体继承。自定义标签不叫 div，`div p` 不再误命中，恢复书内 CSS
+         * 原语义（对齐 Hoshi 用 custom element 的做法）。
+         * 注意：自定义元素默认 display:inline，必须在注入 CSS 里显式设 display:block。
+         */
+        internal const val WRAP_TAG = "onlyread-body"
 
         /** 0.4.52 竖排半列根治：竖排时块的横向 margin/padding/border 会插进列间，
          *  令列宽在 LH 与 LH+margin 间交替，固定步长 vStep=N×LH 的切点落到列中间 → 半列。
@@ -147,8 +158,49 @@ class BookActivity : Activity() {
         /** 0.5.0：菜单位于选区下方时的额外下移量（dp）；上方与弹注弹窗不叠加。 */
         internal const val SEL_MENU_BELOW_EXTRA_DP = 10
 
-        /** 0.5.0：图片/ SVG 宽度上限（原 95vw）；正文与弹注同源，供单测防回归。 */
-        internal const val IMG_MAX_WIDTH_CSS = "max-width:100vw"
+        /** 0.5.1：图片/ SVG 宽度上限改回 95vw（0.5.0 曾放到 100vw）；正文与弹注同源，供单测防回归。 */
+        internal const val IMG_MAX_WIDTH_CSS = "max-width:95vw"
+
+        /**
+         * 0.5.2：正文图片尺寸作为【兜底】——用 :where() 把特异性归零（0,0,0），
+         * 书内 CSS 任何针对 img/svg 的声明（哪怕同为 img{}）都能覆盖，只有书内未声明时才生效。
+         * max-width 95vw / max-height 100vh。0.5.1 的 body img(0,0,2) 会反过来压过书内 img(0,0,1)，故废弃。
+         */
+        internal const val IMG_FALLBACK_CSS = ":where(img,svg){max-width:95vw;max-height:100vh;}"
+
+        /**
+         * 0.5.3：Hoshi 式「预防 autoscroll」机制（最终修正版）。选区活动期间：
+         * ① 记下冻结瞬间【真实 scrollTop】（Hoshi getPagePosition 的核心——绝不用 page*pS 推算，
+         *    后者与真实滚动位置有偏差会导致整页偏移/空白）；
+         * ② 用【内联样式】把 #__wrap 设 overflow:visible + position:relative + top:-真实scrollTop
+         *    （内联 !important 才能盖过 __setupGeom 写的 overflow:hidden/transform:none；
+         *     CSS 类规则会被内联 !important 压制，前几版因此从未真正生效）。overflow:visible
+         *    让 #__wrap 失去滚动框、Blink autoscroll 无处可滚；位移量必须等于真实 scrollTop，
+         *    用 page*pS 推算会因末页 clamp 偏差多移数页导致空白（第一版空白的真正原因）；
+         * ③ scrollTop 归零、容器不可滚 → Blink 选区 autoscroll 无处可滚（预防而非事后拉回）。
+         *    visible 会让相邻列内容溢出到上下 margin 区，故父级 body 用 clip-path:inset
+         *    (上边距 0 下边距 0) 收紧裁剪到 wrap 显示区，只裁视觉、不影响滚动容器。
+         * 选区结束后移除内联 top 与 body clip-path、恢复 overflow:hidden、scrollTop 还原为记录值。
+         * 与 0.5.1/0.5.2「事后写 scrollTop 拉回」的本质区别：命中测试不会看到偏移页面。
+         */
+        internal const val VERTICAL_SEL_FREEZE_CLASS = "onlyread-paged-selection"
+        internal const val VERTICAL_SEL_FREEZE_CSS =
+            "html.onlyread-paged-selection #__wrap{overflow:visible !important;}"
+        /** 内联位移：值取冻结瞬间真实 scrollTop，不用 CSS 变量（老 WebView 对 var+transform 解析不稳）。 */
+        internal const val VERTICAL_SEL_FREEZE_INLINE_TOP =
+            "el.style.setProperty('top',(-real)+'px','important')"
+        internal const val VERTICAL_SEL_FREEZE_ACTIVE = "root.classList.add('onlyread-paged-selection')"
+        internal const val VERTICAL_SEL_FREEZE_EDGE =
+            "document.addEventListener('selectionchange',function(){"
+        /** 选区期间根滚动兜底：仅归零 html/body，绝不碰 wrap.scrollTop（避免抖动）。 */
+        internal const val VERTICAL_SEL_ROOT_GUARD = "document.addEventListener('scroll',__selRootGuard,true)"
+
+        /** 0.5.2 遗留常量：改 Hoshi 冻结后不再注入，仅保留供回归对照。 */
+        internal const val VERTICAL_SEL_SCROLL_GUARD = "document.addEventListener('scroll',__selScrollGuard,true)"
+        internal const val VERTICAL_SEL_SCROLL_THRESHOLD = "var thr=Math.max(24,(__r.pS||0)*0.5)"
+
+        /** 0.5.1：外部目录补缺失字体——拦截通道命中字体扩展名的判定标记。 */
+        internal const val EXTERNAL_FONT_FALLBACK = "ExternalFontResolver.isFontEntry(rel)"
 
         /** M2 三套主题色板：页面底色 / 正文 / 链接 / 信息条底 / 信息条字 */
         private data class Palette(val bg: String, val text: String, val link: String, val infoBg: String, val infoText: String)
@@ -170,7 +222,8 @@ class BookActivity : Activity() {
               vStep:0,vLeft:0,pS:0,scrollEl:null};
             window.__wrapEl=null;
             function __wrap(){if(window.__wrapEl)return window.__wrapEl;
-              var w=document.createElement('div');w.id='__wrap';
+              // 0.5.4：用自定义标签而非裸 div——避免书内 `div p` 等后代选择器误命中全文
+              var w=document.createElement('onlyread-body');w.id='__wrap';
               var b=document.body;var kids=[];for(var i=0;i<b.childNodes.length;i++)kids.push(b.childNodes[i]);
               for(var j=0;j<kids.length;j++)w.appendChild(kids[j]);
               b.appendChild(w);window.__wrapEl=w;return w;}
@@ -197,6 +250,8 @@ class BookActivity : Activity() {
               var fs=parseFloat(getComputedStyle(wr).fontSize)||16;
               return Math.floor(fs*1.6);}
             function __setupGeom(){
+              // 0.5.3：选区冻结期间几何不变，跳过重设——避免内联 overflow/transform 盖掉冻结样式
+              if(window.__selFreeze&&window.__selFreeze.active)return;
               var de=document.documentElement;
               // ⚠️ 视口宽高一律用 Kotlin 传入 / innerWidth-Height；documentElement 的 rect
               // 在 writing-mode:vertical-rl 下返回内容总宽（列不断溢出撑开 html，实测 412px
@@ -298,6 +353,8 @@ class BookActivity : Activity() {
               if(!(p>=0))p=0;if(p>__r.total-1)p=__r.total-1;return p;}
             function __apply(){var el=window.__wrapEl;if(!el)return;
               if(__r.vert){
+                // 0.5.3：选区冻结期间视觉由 CSS 负偏移保持，不写 scrollTop（含字体就绪后的重排）
+                if(window.__selFreeze&&window.__selFreeze.active){__resetScroll();return;}
                 // Hoshi：翻页=滚动容器 scrollTop=page*页高，浏览器多列边界精确对齐，无半列。
                 var maxS=Math.max(0,(el.scrollHeight||0)-__r.pS);
                 var s=Math.min(Math.max(0,__r.page*__r.pS),maxS);
@@ -306,7 +363,11 @@ class BookActivity : Activity() {
                 el.style.setProperty('transform','translateX('+(-__r.page*__r.W)+'px)','important');
               }
               __resetScroll();}
-            function __meas(){__setupGeom();var wr=__wrap();
+            function __meas(){
+              // 0.5.3：选区冻结期间整段跳过——字体异步就绪等触发的重排会重写内联样式、
+              // 读 overflow:clip 下的 scrollHeight 重算 total，破坏 top 补偿导致偏移/空白。
+              if(window.__selFreeze&&window.__selFreeze.active)return;
+              __setupGeom();var wr=__wrap();
               wr.style.setProperty('transform','none','important');
               if(__r.vert){
                 // Hoshi 页数：maxScroll 取整页 → floor((scrollHeight-PS)/PS)+1
@@ -804,6 +865,76 @@ class BookActivity : Activity() {
             }
             document.addEventListener('selectionchange',function(){
               clearTimeout(__selT);__selT=setTimeout(__selReport,250);
+            },false);
+            // 0.5.3：按 Hoshi 机制根治竖排选区抖动——【预防】而非事后拉回。
+            // 0.5.1/0.5.2 在 scroll 里事后写 wrap.scrollTop，Blink 已按偏移后的页面做过命中测试，
+            // 拉回会触发高亮重算 → 背景色抖动/跳回。这里在选区边沿冻结：#__wrap 设
+            // overflow:visible（失去滚动框，Blink autoscroll 无处可滚）+ position:relative;
+            // top:-冻结瞬间真实 scrollTop（补偿视觉；用 page*pS 推算会因末页 clamp 偏差而
+            // 整页偏移/空白）。body 用 clip-path 收紧裁剪，去掉 visible 后溢出到上下 margin
+            // 区的相邻列内容。结束恢复 overflow:hidden、scrollTop 还原、撤 body 裁剪。
+            // 横排 transform 分页 + __resetScroll 天然免疫，不参与。
+            var __selFreeze={
+              active:false,pos:0,
+              on:function(){
+                if(!window.__r||!__r.vert||this.active)return;
+                var el=__r.scrollEl||window.__wrapEl;if(!el)return;
+                // Hoshi 核心：位移量取【冻结瞬间真实 scrollTop】，不用 page*pS 推算。
+                // 页码推算与真实滚动位置存在偏差（末页 clamp、subpixel 等），会导致整页偏移/空白。
+                var real=el.scrollTop||0;
+                this.pos=real;this.active=true;
+                // 必须用内联 !important：__setupGeom 给 wrap 写了内联 overflow:hidden + transform:none，
+                // 样式表规则（含 CSS 类）压不过内联，前几版 CSS 类方案因此从未生效。
+                // 照搬 Hoshi：overflow:visible 令容器失去滚动框（Blink autoscroll 无处可滚）
+                // + position:relative; top:-真实scrollTop 补偿视觉；裁剪由父级 body 承担。
+                try{
+                  el.style.setProperty('overflow','visible','important');
+                  el.style.setProperty('position','relative','important');
+                  el.style.removeProperty('transform');
+                  el.style.setProperty('top',(-real)+'px','important');
+                  el.scrollTop=0;
+                  // 0.5.3 refine：overflow:visible 让 wrap 失去裁剪后，紧邻列的上下边缘内容会
+                  // 溢出到上下 margin 区（选中后上下露出半截字）。在父级 body 收紧 clip-path
+                  // 到 wrap 显示区 [上边距, 视口高-下边距]，只裁视觉、不改变滚动容器性质。
+                  var bd=document.body;
+                  bd.style.setProperty('clip-path','inset('+(__r.V||0)+'px 0px '+(__r.Bx||0)+'px 0px)','important');
+                }catch(e){}
+                document.documentElement.classList.add('onlyread-paged-selection');
+              },
+              off:function(){
+                if(!this.active)return;
+                this.active=false;
+                var el=__r&&(__r.scrollEl||window.__wrapEl);
+                try{
+                  if(el){
+                    el.style.removeProperty('top');
+                    el.style.setProperty('overflow','hidden','important');
+                    el.scrollTop=this.pos;
+                  }
+                  // 先恢复 wrap 的 overflow:hidden 裁剪，再撤 body 收紧，避免过渡瞬间露出相邻列。
+                  document.body.style.removeProperty('clip-path');
+                }catch(e){}
+                document.documentElement.classList.remove('onlyread-paged-selection');
+              }
+            };
+            window.__selFreeze=__selFreeze;
+            // 选区期间根滚动兜底：Blink autoscroll 若改了 html/body 滚动就归零，绝不碰 wrap。
+            function __selRootGuard(){
+              if(!window.__selFreeze||!window.__selFreeze.active)return;
+              try{var d=document.documentElement;if(d.scrollTop||d.scrollLeft){d.scrollTop=0;d.scrollLeft=0;}}catch(e){}
+              try{if(document.body.scrollTop||document.body.scrollLeft){document.body.scrollTop=0;document.body.scrollLeft=0;}}catch(e){}
+            }
+            // 注意：wrap 的 scrollTop 冻结期恒为 0（on() 里已显式归零，clip 也无法滚动）。
+            // 不能在这里写回 wrap.scrollTop——那正是 0.5.1/0.5.2 事后拉回导致抖动的错误做法。
+            document.addEventListener('scroll',__selRootGuard,true);
+            // selectionchange 边沿驱动：拖把手期间 hasSelection 恒 true，不会反复切换。
+            var __selHad=false;
+            document.addEventListener('selectionchange',function(){
+              var s=window.getSelection&&window.getSelection();
+              var has=!!(s&&!s.isCollapsed&&s.rangeCount);
+              if(has===__selHad)return;
+              __selHad=has;
+              if(has)__selFreeze.on();else __selFreeze.off();
             },false);
             // 0.4.47：MathJax（MathML→SVG）异步排版完成后回报 Kotlin 重排分页。
             // 轮询 startup.promise（ready 钩子的 this/defaultReady 语义在 WebView 不稳定），
@@ -1488,12 +1619,16 @@ class BookActivity : Activity() {
             "html{overflow-x:hidden;}" +
             "html,body{margin:0 !important;padding:0 !important;box-sizing:content-box !important;}" +
             "body{width:${pageW}px !important;overflow:hidden !important;}" +
-            "#__wrap{width:${colW}px !important;padding-left:${mL}px !important;padding-top:${mT}px !important;" +
+            // 0.5.4：#__wrap 现为自定义标签 <onlyread-body>，默认 display:inline，必须显式块级化，
+            // 否则多列/宽高全部失效（这是改用自定义标签的关键配套，漏了会整页排版崩掉）。
+            "#__wrap{display:block !important;width:${colW}px !important;" +
+            "padding-left:${mL}px !important;padding-top:${mT}px !important;" +
             "column-width:${colW}px !important;column-gap:${gap}px !important;height:${h2}px !important;" +
             "column-fill:auto !important;position:relative;box-sizing:content-box !important;}" +
-            // 0.5.0：图片宽度上限 100vw（原 95vw），不加 !important（书内 CSS 可覆盖）；
-            // 高度保护同样不加 important，对齐/浮动/环绕完全跟随书内 CSS
-            "img,svg{max-width:100vw;}body img,body svg{max-height:${h2 - 4}px;}" +
+            VERTICAL_SEL_FREEZE_CSS + // 0.5.3：选区冻结样式（平时不生效，仅 html 带冻结类时启用）
+            // 0.5.2：图片尺寸降为兜底——:where() 归零特异性，书内 CSS 优先；
+            // max-width 95vw / max-height 100vh 仅在书内未声明尺寸时生效（对齐/浮动/环绕完全跟随书内 CSS）。
+            IMG_FALLBACK_CSS +
             "table{max-width:100%;}" +
             // 0.4.48：MathJax SVG 输出默认 display:inline-block + overflow:visible，长公式
             // （如表格里的 r=(u+v+w)/(1+t²)-q/(2+t)）宽度超出单元格后横向溢出，压到相邻列
@@ -2705,8 +2840,8 @@ class BookActivity : Activity() {
             "font-size:${fnFontPx}px !important;line-height:1.65 !important;word-break:break-word;}" +
             fontFamilyRules("body") +
             // 0.5.0：取消图片强制居中（display:block / margin:auto / float:none 全部移除），
-            // 对齐与环绕完全跟随书内 CSS；宽度上限改为 100vw（原 95vw）且不加 !important
-            "img,svg{max-width:100vw;}" +
+            // 对齐与环绕完全跟随书内 CSS；0.5.1：宽度上限改回 95vw，不加 !important
+            "img,svg{max-width:95vw;}" +
             // 0.4.48：与正文页同源——约束弹注内 MathJax 公式不溢出单元格/容器
             "mjx-container[jax=\"SVG\"]{max-width:100% !important;overflow-x:auto !important;" +
             "overflow-y:hidden !important;display:inline-block !important;vertical-align:middle !important;}" +
@@ -3723,7 +3858,17 @@ class BookActivity : Activity() {
             else null
         // 0.4.22：图片 / 字体等二进制资源走 InputStream 流式交给 WebView，
         // 不再 readBytes 整块进内存；小资源由 EpubArchive 的 LRU 直接供流。
-        val stream = arch.entryStream(rel) ?: return null
+        var stream = arch.entryStream(rel)
+        // 0.5.1：书内 @font-face 声明了字体但 zip 内缺失时，按同名映射到外部
+        // <外部存储根>/onlyread/ 下的字体（仅限字体扩展名、只取 basename、防穿越）。
+        if (stream == null && ExternalFontResolver.isFontEntry(rel)) {
+            val extDir = File(Environment.getExternalStorageDirectory(), "onlyread")
+            val f = ExternalFontResolver.resolve(extDir, rel)
+            if (f != null && f.exists()) {
+                stream = try { f.inputStream() } catch (e: Exception) { null }
+            }
+        }
+        if (stream == null) return null
         return WebResourceResponse(mime, encoding, stream)
     }
 

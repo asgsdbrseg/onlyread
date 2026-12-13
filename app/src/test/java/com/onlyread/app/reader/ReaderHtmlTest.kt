@@ -2,6 +2,7 @@ package com.onlyread.app.reader
 
 import org.junit.Assert.*
 import org.junit.Test
+import java.io.File
 
 /**
  * ReaderHtml 纯函数单元测试（JUnit 4，JVM，无 Android 依赖）。
@@ -712,9 +713,161 @@ class ReaderHtmlTest {
     }
 
     @Test
-    fun imageMaxWidth_is100vw() {
-        // 正文与弹注图片/SVG 宽度上限由 95vw 改为 100vw。
-        assertTrue("图片宽度上限须为 100vw（非 95vw）",
-            BookActivity.IMG_MAX_WIDTH_CSS == "max-width:100vw")
+    fun imageMaxWidth_backTo95vw() {
+        // 0.5.1：正文与弹注图片/SVG 宽度上限由 100vw 改回 95vw。
+        assertTrue("图片宽度上限须为 95vw（非 100vw）",
+            BookActivity.IMG_MAX_WIDTH_CSS == "max-width:95vw")
+    }
+
+    @Test
+    fun imageFallback_isLowSpecificityWhere() {
+        // 0.5.2：正文图片尺寸为兜底——:where() 归零特异性，书内 CSS 优先；95vw / 100vh。
+        val css = BookActivity.IMG_FALLBACK_CSS
+        assertTrue("兜底规则须用 :where() 归零特异性", css.startsWith(":where(img,svg)"))
+        assertTrue("兜底须含 max-width:95vw", css.contains("max-width:95vw"))
+        assertTrue("兜底须含 max-height:100vh", css.contains("max-height:100vh"))
+        assertFalse("兜底不得用 body img 抬高特异性", css.contains("body img"))
+    }
+
+    @Test
+    fun verticalSelectionFreeze_usesHoshiPreventionCss() {
+        // 0.5.3 终版：Hoshi 式预防——#__wrap overflow:visible（失去滚动框）+ 内联 top:-真实scrollTop。
+        // visible 曾导致空白，根因是位移量用了 page*pS 而非真实 scrollTop（末页 clamp 偏差），
+        // 修正位移量后 visible+top 视觉完全一致。真正生效靠内联样式，CSS 类仅作标记。
+        val css = BookActivity.VERTICAL_SEL_FREEZE_CSS
+        assertTrue("冻结须用 html 类", css.contains("html.${BookActivity.VERTICAL_SEL_FREEZE_CLASS}"))
+        assertTrue("#__wrap 须 overflow:visible（失去滚动框，Blink autoscroll 无处可滚）",
+            css.contains("#__wrap{overflow:visible !important"))
+        assertTrue("不得给 html 加 overflow:clip（影响 WebView 视口）",
+            !css.contains("selection{overflow:clip"))
+        assertTrue("位移须用内联 top（数值，取真实 scrollTop），不用 CSS 变量/transform",
+            BookActivity.VERTICAL_SEL_FREEZE_INLINE_TOP.contains("setProperty('top'") &&
+                BookActivity.VERTICAL_SEL_FREEZE_INLINE_TOP.contains("(-real)"))
+        assertTrue("类名须为 onlyread-paged-selection",
+            BookActivity.VERTICAL_SEL_FREEZE_CLASS == "onlyread-paged-selection")
+    }
+
+    @Test
+    fun verticalSelectionFreeze_clipsBleedFromAdjacentColumns() {
+        // 0.5.3：overflow:visible 让 wrap 失去裁剪，相邻列内容会溢出到上下 margin 区。
+        // 冻结激活时须在父级 body 收紧 clip-path:inset(上边距 0 下边距 0)，取消时移除。
+        val srcFile = listOf(
+            java.io.File("src/main/java/com/onlyread/app/reader/BookActivity.kt"),
+            java.io.File("app/src/main/java/com/onlyread/app/reader/BookActivity.kt")
+        ).firstOrNull { it.exists() }
+        assertNotNull("须能定位 BookActivity 源码", srcFile)
+        val src = srcFile!!.readText()
+        assertTrue("冻结激活时须给 body 设 clip-path 收紧上下裁剪",
+            src.contains("style.setProperty('clip-path','inset('"))
+        assertTrue("裁剪值须用上下边距 V/Bx，只裁上下不裁左右",
+            src.contains("(__r.V||0)+'px 0px '+(__r.Bx||0)+'px 0px)"))
+        assertTrue("取消选区时须移除 body clip-path",
+            src.contains("document.body.style.removeProperty('clip-path')"))
+    }
+
+    @Test
+    fun verticalSelectionFreeze_drivenBySelectionEdge() {
+        // selectionchange 边沿驱动：拖把手期间 hasSelection 恒 true，不重复切换。
+        assertTrue("须监听 selectionchange 边沿",
+            BookActivity.VERTICAL_SEL_FREEZE_EDGE.contains("selectionchange"))
+        assertTrue("须在激活时加冻结类",
+            BookActivity.VERTICAL_SEL_FREEZE_ACTIVE.contains(BookActivity.VERTICAL_SEL_FREEZE_CLASS))
+    }
+
+    // ————— 12. 0.5.1：外部目录补缺失字体 + 竖排选区防跳回 —————
+
+    @Test
+    fun externalFont_onlyFontExtensionsAllowed() {
+        assertTrue(ExternalFontResolver.isFontEntry("OEBPS/fonts/foo.ttf"))
+        assertTrue(ExternalFontResolver.isFontEntry("styles/m.woff2"))
+        assertTrue(ExternalFontResolver.isFontEntry("x.OTF"))
+        assertFalse("非字体扩展名不得从外部目录映射",
+            ExternalFontResolver.isFontEntry("images/cover.jpg"))
+        assertFalse("无扩展名不得映射", ExternalFontResolver.isFontEntry("noext"))
+    }
+
+    @Test
+    fun externalFont_resolvesByBaseNameAndExtensionFallback() {
+        val dir = kotlin.io.path.createTempDirectory("onlyread_font").toFile()
+        try {
+            File(dir, "MyFont.ttf").writeText("x")
+            // 精确同名（忽略大小写）
+            assertNotNull(ExternalFontResolver.resolve(dir, "OEBPS/fonts/myfont.TTF"))
+            // 同基名、书内写 woff2、目录只有 ttf
+            assertNotNull(ExternalFontResolver.resolve(dir, "fonts/MyFont.woff2"))
+            // 基名不同不命中
+            assertNull(ExternalFontResolver.resolve(dir, "fonts/Other.ttf"))
+            // 非字体路径即使目录有同名也不映射
+            assertNull(ExternalFontResolver.resolve(dir, "images/MyFont.jpg"))
+        } finally {
+            dir.listFiles()?.forEach { it.delete() }
+            dir.delete()
+        }
+    }
+
+    @Test
+    fun externalFont_noPathTraversal() {
+        val dir = kotlin.io.path.createTempDirectory("onlyread_font").toFile()
+        try {
+            File(dir, "font.ttf").writeText("x")
+            // basename 只取最后一段，../ 不得越出目录
+            assertNotNull(ExternalFontResolver.resolve(dir, "../../fonts/font.ttf"))
+            // 目录外文件不会被找到
+            assertNull(ExternalFontResolver.resolve(dir, "../secret/other.ttf"))
+        } finally {
+            dir.listFiles()?.forEach { it.delete() }
+            dir.delete()
+        }
+    }
+
+    @Test
+    fun verticalSelectionFreeze_isInstalled() {
+        // 0.5.3：Hoshi 冻结脚本须随 INIT_JS 注入（拦截通道字体兜底同理）。
+        assertTrue("字体兜底须经 ExternalFontResolver 判定",
+            BookActivity.EXTERNAL_FONT_FALLBACK.contains("ExternalFontResolver"))
+        assertTrue("冻结机制须存在且不再安装旧 scroll 守护",
+            BookActivity.VERTICAL_SEL_FREEZE_CLASS.isNotBlank() &&
+                !BookActivity.VERTICAL_SEL_FREEZE_CSS.contains("__selScrollGuard"))
+        assertTrue("选区期间须有根滚动守护（不碰 wrap）",
+            BookActivity.VERTICAL_SEL_ROOT_GUARD.contains("__selRootGuard"))
+    }
+
+    @Test
+    fun verticalSelectionFreeze_usesRealScrollTopAsAnchor() {
+        // 0.5.3 终版：位移量取冻结瞬间【真实 scrollTop】（Hoshi getPagePosition 核心），
+        // 不用 page*pS 推算——后者与真实滚动位置有偏差会导致整页偏移/空白。
+        val srcFile = listOf(
+            java.io.File("src/main/java/com/onlyread/app/reader/BookActivity.kt"),
+            java.io.File("app/src/main/java/com/onlyread/app/reader/BookActivity.kt")
+        ).firstOrNull { it.exists() }
+        assertNotNull("须能定位 BookActivity 源码", srcFile)
+        val src = srcFile!!.readText()
+        assertTrue("位移量须读真实 scrollTop（var real=el.scrollTop）",
+            src.contains("var real=el.scrollTop||0;"))
+        assertTrue("冻结位置须存真实值而非 page*pS",
+            src.contains("this.pos=real;"))
+        assertTrue("测量重排冻结期须整段跳过（避免破坏 top 补偿）",
+            src.contains("if(window.__selFreeze&&window.__selFreeze.active)return;"))
+    }
+
+    @Test
+    fun wrapContainer_isCustomTagNotDiv() {
+        // 0.5.4：分页容器必须用自定义标签而非裸 div，否则书内 `div p` 后代选择器
+        // 会误命中全文 p，覆盖 body 的 font-family 继承（这本书的仿宋覆盖宋体问题）。
+        val tag = BookActivity.WRAP_TAG
+        assertTrue("容器标签不得是 div", tag.lowercase() != "div")
+        assertTrue("自定义标签须含连字符（合法的 custom element）", tag.contains('-'))
+        assertTrue("标签名须为 onlyread-body", tag == "onlyread-body")
+
+        val srcFile = listOf(
+            java.io.File("src/main/java/com/onlyread/app/reader/BookActivity.kt"),
+            java.io.File("app/src/main/java/com/onlyread/app/reader/BookActivity.kt")
+        ).firstOrNull { it.exists() }
+        assertNotNull("须能定位 BookActivity 源码", srcFile)
+        val src = srcFile!!.readText()
+        assertTrue("createElement 须用自定义标签而非 div",
+            src.contains("document.createElement('$tag')"))
+        assertTrue("自定义标签默认 inline，注入 CSS 必须显式 display:block",
+            src.contains("display:block !important;width:\${colW}px"))
     }
 }
