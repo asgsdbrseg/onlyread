@@ -5,13 +5,10 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.net.Uri
 import android.os.Bundle
-import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
 import android.util.LruCache
@@ -29,6 +26,7 @@ import com.onlyread.app.data.BookEntity
 import com.onlyread.app.data.BookImporter
 import com.onlyread.app.reader.BookActivity
 import com.onlyread.app.util.Logx
+import com.onlyread.app.util.StoragePermission
 import java.util.Collections
 import java.util.concurrent.Executors
 
@@ -148,7 +146,8 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun hasStoragePermission(): Boolean = Environment.isExternalStorageManager()
+    /** 0.6.0：接口不变，判定委托给兼容层（API>=30 特殊权限 / API<=29 传统运行时权限）。 */
+    private fun hasStoragePermission(): Boolean = StoragePermission.isGranted(this)
 
     /** 统一后台入口：Activity 销毁后不再回写 UI，异常也留下日志。 */
     private fun onIo(block: () -> Unit) {
@@ -195,20 +194,18 @@ class MainActivity : Activity() {
     }
 
     private fun requestManagePermission() {
-        val intent = Intent(
-            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-            Uri.parse("package:$packageName")
-        )
-        try {
-            startActivity(intent)
-        } catch (e: Exception) {
-            Logx.w(TAG, "应用专属权限设置页不可用，回退全局设置页", e)
-            try {
-                startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
-            } catch (e2: Exception) {
-                Logx.w(TAG, "全局权限设置页也不可用", e2)
-                Toast.makeText(this, R.string.perm_fallback, Toast.LENGTH_LONG).show()
-            }
+        // 0.6.0：兼容层统一处理——API>=30 跳特殊权限设置页，API<=29 走运行时权限申请。
+        StoragePermission.request(this)
+    }
+
+    /** 0.6.0：API<=29 的传统运行时权限回调；授权成功后刷新权限卡片并重载书架。 */
+    override fun onRequestPermissionsResult(
+        requestCode: Int, permissions: Array<out String>, grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == StoragePermission.REQ_RUNTIME_STORAGE) {
+            permCard.visibility = if (hasStoragePermission()) View.GONE else View.VISIBLE
+            if (hasStoragePermission()) reload()
         }
     }
 

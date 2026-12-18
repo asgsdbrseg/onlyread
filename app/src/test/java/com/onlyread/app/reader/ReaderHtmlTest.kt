@@ -757,10 +757,12 @@ class ReaderHtmlTest {
         ).firstOrNull { it.exists() }
         assertNotNull("须能定位 BookActivity 源码", srcFile)
         val src = srcFile!!.readText()
-        assertTrue("冻结激活时须给 body 设 clip-path 收紧上下裁剪",
-            src.contains("style.setProperty('clip-path','inset('"))
-        assertTrue("裁剪值须用上下边距 V/Bx，只裁上下不裁左右",
+        assertTrue("冻结激活时须给 body 设 clip-path 裁剪（0.6.0 横竖统一，用 clip 变量）",
+            src.contains("bd.style.setProperty('clip-path',clip,'important')"))
+        assertTrue("竖排裁剪值须用上下边距 V/Bx（只裁上下不裁左右）",
             src.contains("(__r.V||0)+'px 0px '+(__r.Bx||0)+'px 0px)"))
+        assertTrue("横排裁剪值须用左右边距 M/(G-M)（只裁左右不裁上下）",
+            src.contains("'inset(0px '+Math.max(0,(__r.G||0)-__r.M)+'px 0px '+__r.M+'px)'"))
         assertTrue("取消选区时须移除 body clip-path",
             src.contains("document.body.style.removeProperty('clip-path')"))
     }
@@ -842,9 +844,10 @@ class ReaderHtmlTest {
         ).firstOrNull { it.exists() }
         assertNotNull("须能定位 BookActivity 源码", srcFile)
         val src = srcFile!!.readText()
-        assertTrue("位移量须读真实 scrollTop（var real=el.scrollTop）",
-            src.contains("var real=el.scrollTop||0;"))
-        assertTrue("冻结位置须存真实值而非 page*pS",
+        // 0.6.0：横竖统一——位移量读当前轴的真实 scroll（横 scrollLeft / 竖 scrollTop）
+        assertTrue("位移量须读当前轴真实 scroll（横 scrollLeft / 竖 scrollTop）",
+            src.contains("var real=vert?(el.scrollTop||0):(el.scrollLeft||0);"))
+        assertTrue("冻结位置须存真实值而非 page*pageSize",
             src.contains("this.pos=real;"))
         assertTrue("测量重排冻结期须整段跳过（避免破坏 top 补偿）",
             src.contains("if(window.__selFreeze&&window.__selFreeze.active)return;"))
@@ -869,5 +872,123 @@ class ReaderHtmlTest {
             src.contains("document.createElement('$tag')"))
         assertTrue("自定义标签默认 inline，注入 CSS 必须显式 display:block",
             src.contains("display:block !important;width:\${colW}px"))
+    }
+
+    // ————— 8. 0.6.0 统一分页引擎 + 防闪烁 + 存储权限兼容 —————
+    @Test
+    fun unifiedPagination_bothAxesUseScrollContext() {
+        // 横排从 transform 改为 scrollLeft，与竖排 scrollTop 统一为一套 scroll 坐标系。
+        val srcFile = listOf(
+            java.io.File("src/main/java/com/onlyread/app/reader/BookActivity.kt"),
+            java.io.File("app/src/main/java/com/onlyread/app/reader/BookActivity.kt")
+        ).firstOrNull { it.exists() }
+        assertNotNull("须能定位 BookActivity 源码", srcFile)
+        val src = srcFile!!.readText()
+        assertTrue("翻页须按轴写 scroll（横 scrollLeft / 竖 scrollTop）",
+            src.contains(BookActivity.UNIFIED_SCROLL_AXIS))
+        assertTrue("内容坐标换算须横竖同式（r.left - wrapLeft + scrollLeft）",
+            src.contains(BookActivity.UNIFIED_PAGE_X))
+        assertTrue("页码换算须统一为 floor(x/pageSize)",
+            src.contains(BookActivity.UNIFIED_X_TO_PAGE))
+        assertTrue("不得残留横排 transform 翻页",
+            !src.contains("translateX('+(-__r.page"))
+        assertTrue("总页数须横竖同式（scrollSize - pageSize）",
+            src.contains("Math.floor(Math.max(0,size-__r.pageSize)/__r.pageSize)+1"))
+    }
+
+    @Test
+    fun unifiedSelectionFreeze_hasCssVariablesForBothAxes() {
+        // 0.6.0：位移量以 CSS 变量记录（横 x / 竖 y），wrap 内联位移按轴写 left/top。
+        assertTrue("横排位移变量须存在", BookActivity.VERTICAL_SEL_FREEZE_VAR_X == "--onlyread-sel-x")
+        assertTrue("竖排位移变量须存在", BookActivity.VERTICAL_SEL_FREEZE_VAR_Y == "--onlyread-sel-y")
+        val srcFile = listOf(
+            java.io.File("src/main/java/com/onlyread/app/reader/BookActivity.kt"),
+            java.io.File("app/src/main/java/com/onlyread/app/reader/BookActivity.kt")
+        ).firstOrNull { it.exists() }
+        val src = srcFile!!.readText()
+        assertTrue("横排冻结须写内联 left", src.contains(BookActivity.VERTICAL_SEL_FREEZE_INLINE_LEFT))
+        assertTrue("竖排冻结须写内联 top", src.contains(BookActivity.VERTICAL_SEL_FREEZE_INLINE_TOP))
+        assertTrue("冻结须设置 CSS 变量", src.contains("--onlyread-sel-x',(vert?0:-real)"))
+    }
+
+    @Test
+    fun documentPreparation_preventsLayoutFlash() {
+        // 0.6.1：document-start 以 visibility:hidden 隐藏 root（可测量、字体加载、不可见），
+        // 隐藏态完成定位+收敛后才 resume，带看门狗兜底。
+        assertTrue("防闪烁脚本须在 INIT_JS 之前注入",
+            BookActivity.DOC_PREP_JS.contains("__onlyreadPrep"))
+        assertTrue("隐藏 root 须用 visibility:hidden !important（保持可测量）",
+            BookActivity.DOC_PREP_JS.contains(BookActivity.DOC_PREP_HIDE))
+        assertTrue("不得用 display:none（隐藏态无法测量，字体不加载）",
+            !BookActivity.DOC_PREP_JS.contains("'display','none'"))
+        assertTrue("须暴露 resume 接口",
+            BookActivity.DOC_PREP_JS.contains("resume:function"))
+        assertTrue("须暴露 isHidden 供时序判定",
+            BookActivity.DOC_PREP_JS.contains("isHidden:function"))
+        // 0.6.2：隐藏期加载动画
+        assertTrue("须注入加载覆盖层",
+            BookActivity.DOC_PREP_JS.contains(BookActivity.LOADING_OVERLAY_ID))
+        assertTrue("覆盖层须显式 visibility:visible 才能在 hidden root 下显示",
+            BookActivity.DOC_PREP_JS.contains("visibility:visible !important"))
+        assertTrue("须有旋转关键帧",
+            BookActivity.DOC_PREP_JS.contains(BookActivity.LOADING_SPIN_KEYFRAMES))
+        assertTrue("spinner 颜色须用 currentColor 自适应主题",
+            BookActivity.DOC_PREP_JS.contains("border:3px solid currentColor"))
+        assertTrue("resume 须先撤动画再恢复正文",
+            BookActivity.DOC_PREP_JS.indexOf("hideLoading()") <
+                BookActivity.DOC_PREP_JS.indexOf("root.style.removeProperty('visibility')"))
+        val srcFile = listOf(
+            java.io.File("src/main/java/com/onlyread/app/reader/BookActivity.kt"),
+            java.io.File("app/src/main/java/com/onlyread/app/reader/BookActivity.kt")
+        ).firstOrNull { it.exists() }
+        val src = srcFile!!.readText()
+        assertTrue("__initReader 须等字体就绪后 begin",
+            src.contains("document.fonts.ready.then(begin)"))
+        assertTrue("须有防白屏看门狗",
+            src.contains("setTimeout(begin,${BookActivity.DOC_PREP_GUARD_MS})"))
+        // 0.6.1 核心：先定位+收敛，最后才 resume，用户第一帧即最终页码
+        assertTrue("须在隐藏态先做首次定位",
+            src.contains("__initReaderImpl(W,G,Mx,anchor,Vx,Bx);"))
+        assertTrue("隐藏态须反复 __recompute 收敛直到页码稳定",
+            src.contains("__recompute();") && src.contains("if(t===last)stable++;"))
+        assertTrue("resume 须在收敛循环内、页码稳定之后调用",
+            src.contains("if(stable>=1||tries>=6)") &&
+                src.contains("window.__onlyreadPrep&&window.__onlyreadPrep.resume();"))
+    }
+
+    @Test
+    fun storagePermission_hasCompatLayer() {
+        // 0.6.0：minSdk 26——API>=30 走 MANAGE_EXTERNAL_STORAGE，否则走传统运行时权限。
+        val srcFile = listOf(
+            java.io.File("src/main/java/com/onlyread/app/util/StoragePermission.kt"),
+            java.io.File("app/src/main/java/com/onlyread/app/util/StoragePermission.kt")
+        ).firstOrNull { it.exists() }
+        assertNotNull("须能定位 StoragePermission 源码", srcFile)
+        val sp = srcFile!!.readText()
+        assertTrue("兼容层须按 API 30 分流", sp.contains("Build.VERSION.SDK_INT >= 30"))
+        assertTrue("高版本须用 isExternalStorageManager", sp.contains("Environment.isExternalStorageManager()"))
+        assertTrue("低版本须申请 READ_EXTERNAL_STORAGE", sp.contains("Manifest.permission.READ_EXTERNAL_STORAGE"))
+        assertTrue("低版本须申请 WRITE_EXTERNAL_STORAGE", sp.contains("Manifest.permission.WRITE_EXTERNAL_STORAGE"))
+        assertTrue("请求入口须统一", sp.contains("fun request("))
+
+        // 上层 hasStoragePermission 接口不变，委托给兼容层
+        val mainFile = listOf(
+            java.io.File("src/main/java/com/onlyread/app/MainActivity.kt"),
+            java.io.File("app/src/main/java/com/onlyread/app/MainActivity.kt")
+        ).firstOrNull { it.exists() }
+        val main = mainFile!!.readText()
+        assertTrue("hasStoragePermission 须保留并委托兼容层",
+            main.contains("private fun hasStoragePermission(): Boolean = StoragePermission.isGranted(this)"))
+    }
+
+    @Test
+    fun minSdk_isAndroid8() {
+        // 0.6.0：最低支持 Android 8.0（API 26）。
+        val gradle = listOf(
+            java.io.File("app/build.gradle.kts"),
+            java.io.File("build.gradle.kts")
+        ).firstOrNull { it.exists() }
+        assertNotNull("须能定位 build.gradle.kts", gradle)
+        assertTrue("minSdk 须降到 26", gradle!!.readText().contains("minSdk = 26"))
     }
 }

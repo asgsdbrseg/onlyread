@@ -10,7 +10,7 @@ import java.io.File
  *
  * 用户可编辑文件：`<外部存储根>/onlyread/variants.json`
  * （典型路径 `/storage/emulated/0/onlyread/variants.json`）。
- * 应用已申请 MANAGE_EXTERNAL_STORAGE，可直接读取。
+ * 应用已申请存储权限（API>=30 MANAGE_EXTERNAL_STORAGE / API<=29 传统运行时权限），可直接读取。
  *
  * 原则：**原样读取，不做额外修改或补充**——
  * - 文件存在时按文件内容原样解析、原样返回，不增补/去重/替换任何条目；

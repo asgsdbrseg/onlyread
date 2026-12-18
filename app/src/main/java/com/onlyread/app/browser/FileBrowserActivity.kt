@@ -18,6 +18,7 @@ import com.onlyread.app.R
 import com.onlyread.app.data.BookImporter
 import com.onlyread.app.reader.ReaderPrefs
 import com.onlyread.app.util.Logx
+import com.onlyread.app.util.StoragePermission
 import java.io.File
 
 /**
@@ -44,7 +45,8 @@ class FileBrowserActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (!Environment.isExternalStorageManager()) {
+        // 0.6.0：兼容层判定（API>=30 特殊权限 / API<=29 传统运行时权限）
+        if (!StoragePermission.isGranted(this)) {
             Toast.makeText(this, R.string.tip_no_permission, Toast.LENGTH_LONG).show()
             finish()
             return

@@ -2,7 +2,14 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!-- 决策 #1：所有文件访问权限，绝对路径直读，仅侧载分发 -->
+    <!-- 0.6.0：API>=30 走特殊权限；API<=29（Android 8~10）走传统运行时权限 -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29" />
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29" />
 
     <!-- M3：选区菜单应用可见性（ColorDict 词典接口 / 通用文字接口） -->
     <queries>

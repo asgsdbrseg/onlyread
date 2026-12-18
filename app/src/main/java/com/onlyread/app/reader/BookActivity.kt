@@ -10,6 +10,7 @@ import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Typeface
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -169,31 +170,122 @@ class BookActivity : Activity() {
         internal const val IMG_FALLBACK_CSS = ":where(img,svg){max-width:95vw;max-height:100vh;}"
 
         /**
-         * 0.5.3：Hoshi 式「预防 autoscroll」机制（最终修正版）。选区活动期间：
-         * ① 记下冻结瞬间【真实 scrollTop】（Hoshi getPagePosition 的核心——绝不用 page*pS 推算，
-         *    后者与真实滚动位置有偏差会导致整页偏移/空白）；
-         * ② 用【内联样式】把 #__wrap 设 overflow:visible + position:relative + top:-真实scrollTop
-         *    （内联 !important 才能盖过 __setupGeom 写的 overflow:hidden/transform:none；
-         *     CSS 类规则会被内联 !important 压制，前几版因此从未真正生效）。overflow:visible
-         *    让 #__wrap 失去滚动框、Blink autoscroll 无处可滚；位移量必须等于真实 scrollTop，
-         *    用 page*pS 推算会因末页 clamp 偏差多移数页导致空白（第一版空白的真正原因）；
-         * ③ scrollTop 归零、容器不可滚 → Blink 选区 autoscroll 无处可滚（预防而非事后拉回）。
-         *    visible 会让相邻列内容溢出到上下 margin 区，故父级 body 用 clip-path:inset
-         *    (上边距 0 下边距 0) 收紧裁剪到 wrap 显示区，只裁视觉、不影响滚动容器。
-         * 选区结束后移除内联 top 与 body clip-path、恢复 overflow:hidden、scrollTop 还原为记录值。
-         * 与 0.5.1/0.5.2「事后写 scrollTop 拉回」的本质区别：命中测试不会看到偏移页面。
+         * 0.6.0：Hoshi 式「预防 autoscroll」冻结层——横竖统一（0.5.3 是竖排专属版）。
+         * 选区活动期间：
+         * ① 记下冻结瞬间【真实 scroll】（横 scrollLeft / 竖 scrollTop，Hoshi getPagePosition 核心，
+         *    绝不用 page*pageSize 推算——后者与真实滚动有偏差会导致整页偏移/空白）；
+         * ② 用【内联样式】把 #__wrap 设 overflow:visible + position:relative + 沿当前轴 -真实scroll
+         *    横排 left:-real、竖排 top:-real（内联 !important 才能盖过 __setupGeom 写的
+         *    overflow:hidden/transform:none；CSS 类规则会被内联 !important 压制）。overflow:visible
+         *    让 #__wrap 失去滚动框、Blink autoscroll 无处可滚；位移量必须等于真实 scroll；
+         * ③ 位移量以 CSS 变量 --onlyread-sel-x/y 记录（Hoshi 同源语义），wrap 滚动归零 →
+         *    容器不可滚 → Blink 选区 autoscroll 无处可滚（预防而非事后拉回）。visible 会让相邻列
+         *    内容溢出到 margin 区，父级 body 用 clip-path:inset 收紧：竖排裁上下、横排裁左右。
+         * 选区结束后移除内联位移与 body clip-path、恢复 overflow:hidden、scroll 还原为记录值。
          */
         internal const val VERTICAL_SEL_FREEZE_CLASS = "onlyread-paged-selection"
         internal const val VERTICAL_SEL_FREEZE_CSS =
             "html.onlyread-paged-selection #__wrap{overflow:visible !important;}"
-        /** 内联位移：值取冻结瞬间真实 scrollTop，不用 CSS 变量（老 WebView 对 var+transform 解析不稳）。 */
+        /** 内联位移：值取冻结瞬间真实 scroll，横排写 left、竖排写 top（不用 CSS 变量做位移本体，老 WebView 解析不稳）。 */
         internal const val VERTICAL_SEL_FREEZE_INLINE_TOP =
             "el.style.setProperty('top',(-real)+'px','important')"
+        internal const val VERTICAL_SEL_FREEZE_INLINE_LEFT =
+            "el.style.setProperty('left',(-real)+'px','important')"
+        internal const val VERTICAL_SEL_FREEZE_VAR_X = "--onlyread-sel-x"
+        internal const val VERTICAL_SEL_FREEZE_VAR_Y = "--onlyread-sel-y"
         internal const val VERTICAL_SEL_FREEZE_ACTIVE = "root.classList.add('onlyread-paged-selection')"
         internal const val VERTICAL_SEL_FREEZE_EDGE =
             "document.addEventListener('selectionchange',function(){"
-        /** 选区期间根滚动兜底：仅归零 html/body，绝不碰 wrap.scrollTop（避免抖动）。 */
+        /** 选区期间根滚动兜底：仅归零 html/body，绝不碰 wrap 滚动（避免抖动）。 */
         internal const val VERTICAL_SEL_ROOT_GUARD = "document.addEventListener('scroll',__selRootGuard,true)"
+
+        /** 0.6.0 统一分页引擎：横竖均让 #__wrap 自身滚动，翻页=scrollLeft/scrollTop=page*pageSize。 */
+        internal const val UNIFIED_PAGING = "__r.page*__r.pageSize"
+        internal const val UNIFIED_SCROLL_AXIS = "if(__r.vert)el.scrollTop=s;else el.scrollLeft=s"
+        internal const val UNIFIED_PAGE_X = "r.left-__wrapLeft()+__r.scrollEl.scrollLeft"
+        internal const val UNIFIED_X_TO_PAGE = "Math.floor(x/__r.pageSize)"
+
+        /**
+         * 0.6.1：防"先显示文字再跳页码"闪烁。document-start 阶段用 MutationObserver 把
+         * documentElement 设为 visibility:hidden !important——【关键】与 0.6.0 的 display:none
+         * 不同，visibility:hidden 仍参与布局、可精确测量 scrollWidth/scrollHeight、字体照常
+         * 加载，只是用户不可见。因此在隐藏态即可完成"字体就绪→测量→定位→收敛"全过程，
+         * 全部完成后再 resume() 显示，用户看到的第一帧就是最终页码，不再先显示后跳转。
+         * 带看门狗超时兜底防白屏。
+         */
+        internal const val DOC_PREP_HIDE = "root.style.setProperty('visibility','hidden','important')"
+        internal const val DOC_PREP_RESUME = "window.__onlyreadPrep.resume()"
+        internal const val DOC_PREP_GUARD_MS = 1500
+        /** 0.6.2：加载动画覆盖层 id / 旋转关键帧名（供单测与 JS 断言）。 */
+        internal const val LOADING_OVERLAY_ID = "__onlyreadLoading"
+        internal const val LOADING_SPIN_KEYFRAMES = "__onlyreadSpin"
+        /**
+         * 0.6.2：防闪烁脚本 + 加载动画。document-start 以 visibility:hidden 隐藏 root（仍可测量、
+         * 字体照常加载），同时注入一个【显式 visibility:visible】的 fixed 覆盖层转圈动画；定位收敛
+         * 完成后 resume() 先移除覆盖层再恢复正文——动画消失即正文出现，无中间态。覆盖层背景取
+         * html 计算背景色、spinner 用 currentColor，自动适配日/夜间主题。
+         */
+        internal val DOC_PREP_JS = """
+            (function(g){
+              if(g.__onlyreadPrep)return;
+              var root=null,vis='',prio='';
+              // 旋转关键帧：document-start 尽早注入，覆盖层建成即可转
+              try{
+                var ks=document.createElement('style');
+                ks.textContent='@keyframes __onlyreadSpin{to{transform:rotate(360deg)}}';
+                (document.head||document.documentElement).appendChild(ks);
+              }catch(e){}
+              function showLoading(){
+                try{
+                  if(document.getElementById('__onlyreadLoading'))return;
+                  var ov=document.createElement('div');
+                  ov.id='__onlyreadLoading';
+                  // 关键：挂到 documentElement 而非 body——__wrap() 会把 body 的全部子节点搬进
+                  // 分页容器 #__wrap，覆盖层若在其中会被 overflow:hidden 裁剪而不显示。
+                  // 背景 transparent 让 html 的主题背景色透出，spinner 用 currentColor 自适应日/夜间。
+                  ov.style.cssText='position:fixed;left:0;top:0;right:0;bottom:0;'+
+                    'z-index:2147483647;visibility:visible !important;'+
+                    'display:flex;align-items:center;justify-content:center;background:transparent;';
+                  var sp=document.createElement('div');
+                  sp.style.cssText='width:38px;height:38px;box-sizing:border-box;'+
+                    'border:3px solid currentColor;border-top-color:transparent;'+
+                    'border-radius:50%;opacity:.55;animation:__onlyreadSpin .8s linear infinite;';
+                  ov.appendChild(sp);
+                  document.documentElement.appendChild(ov);
+                }catch(e){}
+              }
+              function hideLoading(){
+                try{
+                  var ov=document.getElementById('__onlyreadLoading');
+                  if(ov&&ov.parentNode)ov.parentNode.removeChild(ov);
+                }catch(e){}
+              }
+              function hide(){
+                if(!document.documentElement)return;
+                root=document.documentElement;
+                vis=root.style.getPropertyValue('visibility');
+                prio=root.style.getPropertyPriority('visibility');
+                root.style.setProperty('visibility','hidden','important');
+                showLoading();
+                try{ob.disconnect();}catch(e){}
+              }
+              var ob=new MutationObserver(function(){hide();});
+              g.__onlyreadPrep={
+                isHidden:function(){return !!root;},
+                resume:function(){
+                  try{ob.disconnect();}catch(e){}
+                  // 先撤动画，再恢复正文：同一同步块内完成，动画消失即最终页出现
+                  hideLoading();
+                  if(!root)return;
+                  if(vis)root.style.setProperty('visibility',vis,prio);
+                  else root.style.removeProperty('visibility');
+                  root=null;
+                }
+              };
+              try{ob.observe(document,{childList:true});}catch(e){}
+              hide();
+            })(window);
+        """.trimIndent()
 
         /** 0.5.2 遗留常量：改 Hoshi 冻结后不再注入，仅保留供回归对照。 */
         internal const val VERTICAL_SEL_SCROLL_GUARD = "document.addEventListener('scroll',__selScrollGuard,true)"
@@ -218,8 +310,13 @@ class BookActivity : Activity() {
         //    会按规范传播到视口而不生效，故必须用内层 wrap）
         // ④ 总页数= max(wrap.scrollWidth 推算, 末可见元素右缘推算) 双信号
         private val INIT_JS = """
+            // 0.6.0 统一分页引擎：横排、竖排共用一套「内层容器 scroll 坐标系」。
+            // 滚动容器恒为 #__wrap（自定义标签），body 只作裁剪窗口：
+            //  - 竖排：writing-mode:vertical-rl，列沿 Y 堆叠，scrollTop=page*pageSize（页高）
+            //  - 横排：writing-mode:horizontal-tb，列沿 X 堆叠，scrollLeft=page*pageSize（净列宽）
+            // 几何、边距、裁剪、翻页、锚点换算全部按 vertical 布尔选轴，不再有 transform 分支。
             window.__r={W:0,G:0,M:0,V:5,Bx:0,colW:0,page:0,total:1,vert:false,
-              vStep:0,vLeft:0,pS:0,scrollEl:null};
+              vStep:0,vLeft:0,pS:0,pageSize:0,scrollEl:null};
             window.__wrapEl=null;
             function __wrap(){if(window.__wrapEl)return window.__wrapEl;
               // 0.5.4：用自定义标签而非裸 div——避免书内 `div p` 等后代选择器误命中全文
@@ -273,56 +370,49 @@ class BookActivity : Activity() {
               __r.vert=String(wm).indexOf('vertical')===0;
               // 0.4.45：回报 Kotlin 供弹注窗口选横排/竖排样式（computed 权威，覆盖静态兜底）
               try{ReaderBridge.onWritingMode(!!__r.vert);}catch(e){}
+              // ——— 0.6.0 统一几何：横竖都让 #__wrap 自身成为滚动容器 ———
+              // 四边边距一律用 wrap 的 margin（总占位恰为视口），单列视口尺寸=视口减边距。
+              // 竖排：单列视口高 pS=视口高-上下边距，宽 netW=视口宽-左右边距；
+              // 横排：单列视口宽 colW=视口宽-左右边距，高 netH=视口高-上下边距（完全对称）。
+              // column-width 设为对应轴的列尺寸，column-gap=0 → 列边界精确落在 pageSize 整数倍，
+              // 浏览器多列引擎天然无半列；翻页改 scrollLeft/scrollTop，末页由 maxScroll 钳制。
+              var mT=__r.V||0,mB=__r.Bx||0,mL=__r.M;
+              var mR=Math.max(0,(__r.G||0)-mL);
+              var netW=Math.max(100,Math.floor(w-mL-mR));
+              var netH=Math.max(100,Math.floor(ph-mT-mB));
+              __r.scrollEl=wr;
+              ws.setProperty('box-sizing','border-box','important');
+              ws.setProperty('overflow','hidden','important');
+              ws.setProperty('margin',mT+'px '+mR+'px '+mB+'px '+mL+'px','important');
+              ws.setProperty('padding','0px','important');
+              ws.setProperty('orphans','1','important');
+              ws.setProperty('widows','1','important');
+              ws.setProperty('transform','none','important');
+              bs.removeProperty('clip-path');
               if(__r.vert){
-                // ——— 0.4.53 竖排重构：Hoshi-Reader 式 CSS 多列 + 原生 scrollTop 翻页 ———
-                // #__wrap 自身即滚动容器，无外层 transform / clip-path。writing-mode:vertical-rl
-                // 下 CSS 多列沿垂直方向堆叠（scrollHeight 随列增长、scrollWidth=单列宽），
-                // column-width=页高 PS 让浏览器多列引擎把每列切成恰好一屏：列边界精确落在 PS
-                // 整数倍，天然杜绝半列（Chromium 实测逐字符切点 0 半字）。
-                // 页高 PS = 视口高 - 上下边距；上下边距用 wrap 的 margin，左右用 margin。
-                var mT=__r.V||0,mB=__r.Bx||0,mL=__r.M;
-                // 0.4.54：竖排左边距失效根因——旧版 width=全宽 w 再叠加左右 margin，
-                // 总宽 w+mL+mR 超出视口；vertical-rl 的 block 轴从右向左，溢出向左撑，
-                // 实测 wrap.left=-10（应 +10），左侧文字贴屏幕边、左边距被吞。
-                // 修正：wrap 用【净宽】=视口-左右边距，margin 上下=mT/mB、左右=mL/mR，
-                // 总占位恰为视口，左右边距对称生效。mR 由 gap-mL 反推（Kotlin 传 gap=mL+mR）。
-                var mR=Math.max(0,(__r.G||0)-mL);
-                var netW=Math.max(100,Math.floor(w-mL-mR));
-                var pS=Math.max(100,Math.floor(ph-mT-mB));
-                __r.pS=pS;__r.scrollEl=wr;
+                // 竖排：列沿 Y 堆叠 → pageSize=页高 pS；scrollTop 翻页。
+                var pS=netH;
+                __r.pS=pS;__r.pageSize=pS;__r.colW=pS;
                 ws.setProperty('writing-mode','vertical-rl','important');
                 ws.setProperty('-webkit-writing-mode','vertical-rl','important');
                 ws.setProperty('text-orientation','mixed','important');
                 ws.setProperty('width',netW+'px','important');
                 ws.setProperty('height',pS+'px','important');
-                ws.setProperty('box-sizing','border-box','important');
-                ws.setProperty('overflow','hidden','important');
-                ws.setProperty('margin',mT+'px '+mR+'px '+mB+'px '+mL+'px','important');
-                ws.setProperty('padding','0px','important');
                 ws.setProperty('column-width',pS+'px','important');
                 ws.setProperty('column-gap','0px','important');
-                ws.setProperty('orphans','1','important');
-                ws.setProperty('widows','1','important');
-                ws.setProperty('transform','none','important');
-                bs.removeProperty('clip-path');
-                // 与旧变量保持兼容（供 report/anchor 等共用逻辑），竖排步长=页高 PS。
                 __r.vStep=pS;__r.vLeft=0;
-                __r.colW=pS;
               } else {
-                // ——— 横排：原 transform + 多列方案完全不动 ———
-                bs.removeProperty('clip-path');
-                __r.scrollEl=null;
-                __r.colW=Math.max(200,w-__r.G);
-                __r.G=w-__r.colW;
-                ws.setProperty('width',__r.colW+'px','important');
-                ws.setProperty('column-width',__r.colW+'px','important');
-                ws.setProperty('column-gap',__r.G+'px','important');
-                ws.setProperty('padding-left',__r.M+'px','important');
-                ws.setProperty('padding-right','0px','important');
-                ws.setProperty('height',(ph-(__r.V||5)-(__r.Bx||0))+'px','important');
-                ws.setProperty('margin','0px','important');
-                ws.setProperty('box-sizing','content-box','important');
-                ws.setProperty('transform','none','important');
+                // 横排：列沿 X 堆叠 → pageSize=净列宽 colW；scrollLeft 翻页（统一坐标系）。
+                var colW=netW;
+                __r.pS=netH;__r.pageSize=colW;__r.colW=colW;__r.G=Math.max(0,w-colW);
+                ws.setProperty('writing-mode','horizontal-tb','important');
+                ws.setProperty('-webkit-writing-mode','horizontal-tb','important');
+                ws.removeProperty('text-orientation');
+                ws.setProperty('width',colW+'px','important');
+                ws.setProperty('height',netH+'px','important');
+                ws.setProperty('column-width',colW+'px','important');
+                ws.setProperty('column-gap','0px','important');
+                __r.vStep=0;__r.vLeft=0;
               }
             }
             function __lastRight(){var els=__els();
@@ -340,45 +430,35 @@ class BookActivity : Activity() {
               try{window.scrollTo(0,0);}catch(e){}
               try{var d=document.documentElement;d.scrollLeft=0;d.scrollTop=0;}catch(e){}
               try{document.body.scrollLeft=0;document.body.scrollTop=0;}catch(e){}}
-            // 0.4.53：竖排改用 Hoshi 式 scrollTop 翻页后，元素「内容坐标」= 视口 y + 当前
-            // scrollTop - wrap 视口顶。getBoundingClientRect 已含 scrollTop，加回即为滚动前
-            // 的内容位置；横排仍用 transform 补偿 page*W 换算，二者互不干扰。
+            // 0.6.0 统一坐标系：元素「内容坐标」= 视口坐标 + 当前 scroll - wrap 视口顶。
+            // getBoundingClientRect 已扣除 scroll，加回即为滚动前的内容位置；横竖公式完全一致，
+            // 唯一差异是取 x 还是 y、读 scrollLeft 还是 scrollTop（由 __r.vert 选轴）。
             function __wrapTop(){var t=0;try{t=(window.__wrapEl||__wrap()).getBoundingClientRect().top;}catch(e){}return t;}
+            function __wrapLeft(){var t=0;try{t=(window.__wrapEl||__wrap()).getBoundingClientRect().left;}catch(e){}return t;}
             function __pageX(r){return __r.vert
-              ? (r.top-__wrapTop()+__r.scrollEl.scrollTop)   // 竖排：内容空间 Y（列堆叠方向）
-              : (r.left+__r.page*__r.W);}                    // 横排：内容空间 X
-            function __xToPage(x){var p=__r.vert
-              ? Math.floor(x/__r.pS)                         // 竖排：内容 Y / 页高 PS
-              : Math.floor((x-__r.M)/__r.W);                 // 横排：首列贴左(M)，步长=列距 W
+              ? (r.top-__wrapTop()+__r.scrollEl.scrollTop)      // 竖排：内容空间 Y（列堆叠方向）
+              : (r.left-__wrapLeft()+__r.scrollEl.scrollLeft);} // 横排：内容空间 X（scroll 坐标系）
+            function __xToPage(x){var p=Math.floor(x/__r.pageSize); // 横竖同式：内容坐标 / pageSize
               if(!(p>=0))p=0;if(p>__r.total-1)p=__r.total-1;return p;}
             function __apply(){var el=window.__wrapEl;if(!el)return;
-              if(__r.vert){
-                // 0.5.3：选区冻结期间视觉由 CSS 负偏移保持，不写 scrollTop（含字体就绪后的重排）
-                if(window.__selFreeze&&window.__selFreeze.active){__resetScroll();return;}
-                // Hoshi：翻页=滚动容器 scrollTop=page*页高，浏览器多列边界精确对齐，无半列。
-                var maxS=Math.max(0,(el.scrollHeight||0)-__r.pS);
-                var s=Math.min(Math.max(0,__r.page*__r.pS),maxS);
-                try{el.scrollTop=s;__r.scrollEl.scrollTop=s;}catch(e){}
-              } else {
-                el.style.setProperty('transform','translateX('+(-__r.page*__r.W)+'px)','important');
-              }
+              // 0.5.3：选区冻结期间视觉由 CSS 负偏移保持，不写 scrollTop/scrollLeft（含字体就绪后重排）
+              if(window.__selFreeze&&window.__selFreeze.active){__resetScroll();return;}
+              // 统一：翻页=滚动容器 scrollLeft/scrollTop=page*pageSize，末页由 maxScroll 钳制。
+              var ps=__r.pageSize||1;
+              var size=__r.vert?(el.scrollHeight||0):(el.scrollWidth||0);
+              var maxS=Math.max(0,size-ps);
+              var s=Math.min(Math.max(0,__r.page*ps),maxS);
+              try{if(__r.vert)el.scrollTop=s;else el.scrollLeft=s;}catch(e){}
               __resetScroll();}
             function __meas(){
               // 0.5.3：选区冻结期间整段跳过——字体异步就绪等触发的重排会重写内联样式、
-              // 读 overflow:clip 下的 scrollHeight 重算 total，破坏 top 补偿导致偏移/空白。
+              // 读 clip 下的 scroll size 重算 total，破坏位移补偿导致偏移/空白。
               if(window.__selFreeze&&window.__selFreeze.active)return;
               __setupGeom();var wr=__wrap();
               wr.style.setProperty('transform','none','important');
-              if(__r.vert){
-                // Hoshi 页数：maxScroll 取整页 → floor((scrollHeight-PS)/PS)+1
-                var sh=wr.scrollHeight||0;
-                __r.total=Math.max(1,Math.floor(Math.max(0,sh-__r.pS)/__r.pS)+1);
-              } else {
-                var t1=Math.max(1,Math.round((wr.scrollWidth+__r.M)/__r.W));
-                var ext=__lastRight();
-                var t2=(ext>__r.M)?Math.ceil((ext-__r.M)/__r.W):1;
-                __r.total=Math.max(1,t1,t2);
-              }
+              // 统一页数：floor((scrollSize - pageSize)/pageSize)+1（横竖同式）
+              var size=__r.vert?(wr.scrollHeight||0):(wr.scrollWidth||0);
+              __r.total=Math.max(1,Math.floor(Math.max(0,size-__r.pageSize)/__r.pageSize)+1);
               __apply();}
             function __pageOfElem(ord){var els=__els();var el=els[ord];if(!el)return -1;
               return __xToPage(__pageX(__hitRect(el)||el.getBoundingClientRect()));}
@@ -525,7 +605,48 @@ class BookActivity : Activity() {
               // 0.4.41：自校正——多标题章节/搜索命中跨列时 rect 换算可能提前 1-2 页
               if(target>=0){if(refEl)target=__refinePage(refEl,target);
                 if(target!==__r.page)__go(target);}}
+            // 0.6.1 防"先显示后跳页"：document-start 以 visibility:hidden 隐藏 root（可测量、
+            // 字体照常加载，但用户不可见）。字体就绪后，在【隐藏态】完成 测量→定位→收敛 全过程，
+            // 最后才 resume() 显示。这样用户看到的第一帧就是最终页码，不再先显示临时页码、
+            // 再由 reanchor 定时器把 total/页码纠偏而产生的可见闪烁。
+            // 关键：visibility:hidden 让书内 @font-face 在隐藏态就被使用并加载，fonts.ready
+            // 会真正等待它（display:none 下字体不加载、fonts.ready 提前 resolve，是跳页根因）。
+            // 看门狗 1500ms 兜底防字体加载失败永久白屏；Kotlin 侧 __initReader 幂等可重放。
             window.__initReader=function(W,G,Mx,anchor,Vx,Bx){
+              var started=false;
+              var begin=function(){
+                if(started)return;started=true;
+                // ① 隐藏态首次测量+定位（此时 root 仍 visibility:hidden，不可见）
+                __initReaderImpl(W,G,Mx,anchor,Vx,Bx);
+                // ② 隐藏态稳定性收敛：反复测量直到总页数连续两次一致（吸收字体/图片
+                //    就绪瞬间的残留重排），任何纠偏都在不可见状态完成。__recompute /
+                //    __reanchor 幂等，至多 6 次，绝不因异常卡住显示。
+                var stable=0,last=-1,tries=0;
+                var settle=function(){
+                  try{
+                    __recompute();   // __meas + 越界钳制 + 上报
+                    __reanchor();    // 按锚纠偏（幂等）
+                    var t=__r.total;
+                    if(t===last)stable++;else{stable=0;last=t;}
+                  }catch(e){stable=2;}
+                  tries++;
+                  // ③ 页码稳定（连续两次 total 一致）或达上限后，才 resume 显示
+                  if(stable>=1||tries>=6){
+                    try{window.__onlyreadPrep&&window.__onlyreadPrep.resume();}catch(e){}
+                    return;
+                  }
+                  // 跨帧等待：给字体/图片重排一个渲染帧的窗口，全程仍隐藏
+                  try{requestAnimationFrame(function(){setTimeout(settle,0);});}
+                  catch(e){setTimeout(settle,30);}
+                };
+                settle();
+              };
+              if(document.fonts&&document.fonts.ready){
+                try{document.fonts.ready.then(begin);}catch(e){}
+                setTimeout(begin,1500);
+              }else begin();
+            };
+            function __initReaderImpl(W,G,Mx,anchor,Vx,Bx){
               // 0.4.37：看门狗——若 __meas/锚点计算中途抛异常，1.2s 后强制回报，
               // 保证 Kotlin 侧 gotReport 一定能收到（与重试窗口配合，超时才降级）。
               try{if(window.__initWd)clearTimeout(window.__initWd);
@@ -866,55 +987,65 @@ class BookActivity : Activity() {
             document.addEventListener('selectionchange',function(){
               clearTimeout(__selT);__selT=setTimeout(__selReport,250);
             },false);
-            // 0.5.3：按 Hoshi 机制根治竖排选区抖动——【预防】而非事后拉回。
-            // 0.5.1/0.5.2 在 scroll 里事后写 wrap.scrollTop，Blink 已按偏移后的页面做过命中测试，
-            // 拉回会触发高亮重算 → 背景色抖动/跳回。这里在选区边沿冻结：#__wrap 设
-            // overflow:visible（失去滚动框，Blink autoscroll 无处可滚）+ position:relative;
-            // top:-冻结瞬间真实 scrollTop（补偿视觉；用 page*pS 推算会因末页 clamp 偏差而
-            // 整页偏移/空白）。body 用 clip-path 收紧裁剪，去掉 visible 后溢出到上下 margin
-            // 区的相邻列内容。结束恢复 overflow:hidden、scrollTop 还原、撤 body 裁剪。
-            // 横排 transform 分页 + __resetScroll 天然免疫，不参与。
+            // 0.6.0：按 Hoshi 机制统一选区冻结层——横竖用同一套逻辑。
+            // 0.5.1/0.5.2 在 scroll 里事后写滚动位置，Blink 已按偏移后的页面做过命中测试，
+            // 拉回会触发高亮重算 → 背景色抖动/跳回。这里在选区边沿【预防】：读冻结瞬间真实
+            // scroll（横 scrollLeft / 竖 scrollTop），#__wrap 设 overflow:visible（失去滚动框，
+            // Blink autoscroll 无处可滚）+ position:relative + 沿当前轴负偏移补偿视觉；
+            // 位移量取真实 scroll 而非 page*pageSize（末页 clamp 偏差会导致整页偏移/空白）。
+            // 横竖差异仅在轴：横排 left:-real、裁 body 左右边距；竖排 top:-real、裁上下边距。
+            // 位移量以 CSS 变量 --onlyread-sel-x/y 记录（Hoshi 同源语义），但 wrap 的
+            // overflow/left/top 必须用内联 !important 覆盖 __setupGeom 写的内联样式。
             var __selFreeze={
-              active:false,pos:0,
+              active:false,pos:0,vert:false,
               on:function(){
-                if(!window.__r||!__r.vert||this.active)return;
+                if(!window.__r||this.active)return;
                 var el=__r.scrollEl||window.__wrapEl;if(!el)return;
-                // Hoshi 核心：位移量取【冻结瞬间真实 scrollTop】，不用 page*pS 推算。
-                // 页码推算与真实滚动位置存在偏差（末页 clamp、subpixel 等），会导致整页偏移/空白。
-                var real=el.scrollTop||0;
+                var vert=!!__r.vert;this.vert=vert;
+                // Hoshi 核心：位移量取【冻结瞬间真实 scroll】，不用 page*pageSize 推算。
+                var real=vert?(el.scrollTop||0):(el.scrollLeft||0);
                 this.pos=real;this.active=true;
-                // 必须用内联 !important：__setupGeom 给 wrap 写了内联 overflow:hidden + transform:none，
-                // 样式表规则（含 CSS 类）压不过内联，前几版 CSS 类方案因此从未生效。
-                // 照搬 Hoshi：overflow:visible 令容器失去滚动框（Blink autoscroll 无处可滚）
-                // + position:relative; top:-真实scrollTop 补偿视觉；裁剪由父级 body 承担。
+                var root=document.documentElement;
+                try{
+                  root.style.setProperty('--onlyread-sel-x',(vert?0:-real)+'px');
+                  root.style.setProperty('--onlyread-sel-y',(vert?-real:0)+'px');
+                }catch(e){}
                 try{
                   el.style.setProperty('overflow','visible','important');
                   el.style.setProperty('position','relative','important');
                   el.style.removeProperty('transform');
-                  el.style.setProperty('top',(-real)+'px','important');
-                  el.scrollTop=0;
-                  // 0.5.3 refine：overflow:visible 让 wrap 失去裁剪后，紧邻列的上下边缘内容会
-                  // 溢出到上下 margin 区（选中后上下露出半截字）。在父级 body 收紧 clip-path
-                  // 到 wrap 显示区 [上边距, 视口高-下边距]，只裁视觉、不改变滚动容器性质。
+                  // 沿当前轴负偏移补偿视觉（内联数值，与 CSS 变量同源）
+                  if(vert){el.style.removeProperty('left');el.style.setProperty('top',(-real)+'px','important');}
+                  else{el.style.removeProperty('top');el.style.setProperty('left',(-real)+'px','important');}
+                  if(vert)el.scrollTop=0;else el.scrollLeft=0;
+                  // overflow:visible 后紧邻列内容溢出到 margin 区，父级 body 收紧 clip-path：
+                  // 竖排裁上下(mT/mB)，横排裁左右(mL/mR)，只裁视觉、不改滚动容器性质。
                   var bd=document.body;
-                  bd.style.setProperty('clip-path','inset('+(__r.V||0)+'px 0px '+(__r.Bx||0)+'px 0px)','important');
+                  var clip=vert
+                    ? 'inset('+(__r.V||0)+'px 0px '+(__r.Bx||0)+'px 0px)'
+                    : 'inset(0px '+Math.max(0,(__r.G||0)-__r.M)+'px 0px '+__r.M+'px)';
+                  bd.style.setProperty('clip-path',clip,'important');
                 }catch(e){}
-                document.documentElement.classList.add('onlyread-paged-selection');
+                root.classList.add('onlyread-paged-selection');
               },
               off:function(){
                 if(!this.active)return;
                 this.active=false;
                 var el=__r&&(__r.scrollEl||window.__wrapEl);
+                var root=document.documentElement;
                 try{
                   if(el){
                     el.style.removeProperty('top');
+                    el.style.removeProperty('left');
                     el.style.setProperty('overflow','hidden','important');
-                    el.scrollTop=this.pos;
+                    if(this.vert)el.scrollTop=this.pos;else el.scrollLeft=this.pos;
                   }
-                  // 先恢复 wrap 的 overflow:hidden 裁剪，再撤 body 收紧，避免过渡瞬间露出相邻列。
+                  // 先恢复 wrap 的 overflow:hidden 裁剪，再撤 body 收紧，避免过渡露出相邻列。
                   document.body.style.removeProperty('clip-path');
+                  root.style.removeProperty('--onlyread-sel-x');
+                  root.style.removeProperty('--onlyread-sel-y');
                 }catch(e){}
-                document.documentElement.classList.remove('onlyread-paged-selection');
+                root.classList.remove('onlyread-paged-selection');
               }
             };
             window.__selFreeze=__selFreeze;
@@ -924,8 +1055,8 @@ class BookActivity : Activity() {
               try{var d=document.documentElement;if(d.scrollTop||d.scrollLeft){d.scrollTop=0;d.scrollLeft=0;}}catch(e){}
               try{if(document.body.scrollTop||document.body.scrollLeft){document.body.scrollTop=0;document.body.scrollLeft=0;}}catch(e){}
             }
-            // 注意：wrap 的 scrollTop 冻结期恒为 0（on() 里已显式归零，clip 也无法滚动）。
-            // 不能在这里写回 wrap.scrollTop——那正是 0.5.1/0.5.2 事后拉回导致抖动的错误做法。
+            // 注意：wrap 的滚动冻结期恒为 0（on() 里已显式归零，clip 也无法滚动）。
+            // 不能在这里写回 wrap 滚动——那正是 0.5.1/0.5.2 事后拉回导致抖动的错误做法。
             document.addEventListener('scroll',__selRootGuard,true);
             // selectionchange 边沿驱动：拖把手期间 hasSelection 恒 true，不会反复切换。
             var __selHad=false;
@@ -1666,7 +1797,8 @@ class BookActivity : Activity() {
             "<script>window.MathJax={svg:{fontCache:'global'},startup:{typeset:true}};</script>" +
                 "<script id=\"mjx-engine\" defer src=\"https://$HOST/mathjax/mml-svg.js\"></script>"
         } else ""
-        val script = "<script>" + INIT_JS +
+        // 0.6.0：防闪烁脚本必须在 INIT_JS 之前——document-start 隐藏 root，字体就绪后 resume。
+        val script = "<script>" + DOC_PREP_JS + INIT_JS +
             "window.__tocFrags=" + tocFrags + ";" +
             "window.onerror=function(m,s,l){try{ReaderBridge.onJsError(String(m)+'@'+l);}catch(e){}}" +
             "</script>"
@@ -2626,12 +2758,34 @@ class BookActivity : Activity() {
         window.navigationBarColor = Color.parseColor(p.bg)
         // 0.4.35：API 35+ 系统栏色被忽略，让出的区域由 content 根背景绘制，需跟随主题
         findViewById<View>(android.R.id.content)?.setBackgroundColor(Color.parseColor(p.bg))
-        val ic = window.insetsController
-        if (ic != null) {
-            val light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
-                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-            val want = if (themeId == ReaderPrefs.THEME_NIGHT) 0 else light
-            ic.setSystemBarsAppearance(want, light)
+        // 0.6.0：minSdk 26——WindowInsetsController 是 API 30，低版本用传统
+        // SYSTEM_UI_FLAG_LIGHT_STATUS_BAR / LIGHT_NAVIGATION_BAR（API 23/26）实现浅色图标。
+        if (Build.VERSION.SDK_INT >= 30) {
+            val ic = window.insetsController
+            if (ic != null) {
+                val light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                val want = if (themeId == ReaderPrefs.THEME_NIGHT) 0 else light
+                ic.setSystemBarsAppearance(want, light)
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            var flags = window.decorView.systemUiVisibility
+            val light = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+            val lightNav = android.view.WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS
+            flags = if (themeId == ReaderPrefs.THEME_NIGHT) {
+                flags and light.inv()
+            } else {
+                flags or light
+            }
+            // 导航栏浅色图标仅 API 26+ 支持
+            if (Build.VERSION.SDK_INT >= 26) {
+                val navLight = View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+                flags = if (themeId == ReaderPrefs.THEME_NIGHT) flags and navLight.inv() else flags or navLight
+            }
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = flags
+            window.addFlags(lightNav)
         }
     }
 

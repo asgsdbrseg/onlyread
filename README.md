@@ -11,11 +11,11 @@
 | 项        | 值                                                  |
 | -------- | -------------------------------------------------- |
 | 应用名 / 包名 | onlyread / `com.onlyread.app`                      |
-| 平台基线     | minSdk 31（Android 12）· targetSdk / compileSdk 35   |
+| 平台基线     | minSdk 26（Android 8.0）· targetSdk / compileSdk 35   |
 | 工具链      | Kotlin 2.0.21 · AGP 8.7.3 · Gradle 8.11.1 · JDK 17 |
-| 当前版本     | 0.5.4（versionCode 80，基于 0.4.54 代码线）          |
+| 当前版本     | 0.6.2（versionCode 83，隐藏期加载动画 + 无跳页定位）         |
 | 分发方式     | 侧载 APK，不上架应用商店                                     |
-| 权限       | 「所有文件访问」（`MANAGE_EXTERNAL_STORAGE`），绝对路径直读         |
+| 权限       | API≥30「所有文件访问」（`MANAGE_EXTERNAL_STORAGE`）；API≤29 传统 `READ/WRITE_EXTERNAL_STORAGE` 运行时权限，绝对路径直读 |
 | 界面语言     | 中文                                                 |
 
 ## 架构说明

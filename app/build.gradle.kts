@@ -9,10 +9,10 @@ android {
 
     defaultConfig {
         applicationId = "com.onlyread.app"
-        minSdk = 31          // 决策 #13：最低支持 Android 12
+        minSdk = 26          // 0.6.0：最低支持 Android 8.0（存储权限兼容层 + WindowInsetsController 版本保护已就位）
         targetSdk = 35
-        versionCode = 80
-        versionName = "0.5.4"
+        versionCode = 83
+        versionName = "0.6.2"
     }
 
     // CI 签名：GitHub Actions 将密钥解码为 app/keystore.jks，凭据经环境变量注入
